@@ -1,6 +1,6 @@
 # Browser History & Tab Cycle Engine
 
-A browser simulation built with plain **HTML, CSS and vanilla JavaScript**. It reproduces how a real browser like Chrome manages back/forward history, multiple tabs with independent histories, and recently closed tabs. After every action, an automatic consistency checker validates the whole engine.
+A browser simulation built with plain **HTML, CSS and vanilla JavaScript**. It reproduces how a real browser like Chrome manages back/forward history, multiple tabs with independent histories, recently closed tabs, cookies and a fully private Incognito mode. Every simulated website (YouTube, Spotify, Netflix, Amazon, GitHub and more) has working pages, players, carts and search. After every action, an automatic consistency checker validates the whole engine.
 
 No frameworks, no build step, no backend. State is kept in **LocalStorage**.
 
@@ -50,10 +50,43 @@ node tests/engine.test.js
 ### Core engine
 - Address bar that accepts URLs (`https://github.com/trending`), bare domains (`wikipedia.org`), site names (`youtube`, `yt`, `insta`) and free-text searches (`how do browsers work` becomes a simulated Google search).
 - Input validation: empty input, malformed hosts (`foo..com`), embedded credentials, URLs over 2048 characters and unsafe schemes (`javascript:`, `data:`, `file:` …) are rejected with a clear message and logged as **Failed**.
-- Simulated web pages: no iframes and no network. Each known site (Google, YouTube, Instagram, Facebook, WhatsApp, Amazon, Flipkart, GitHub, Wikipedia, X, LinkedIn, Reddit, Netflix, Stack Overflow, Spotify) has its own themed layout. Unknown domains get a generated page. Links inside the pages navigate, so you can browse naturally.
+- Simulated web pages: no iframes and no network. See **Working websites** below. Unknown domains get a generated site with its own docs, blog and contact pages.
 - Back / Forward buttons that disable themselves at the ends of the stack.
 - **Forward history replacement**, with a toast and a strike-through animation showing which entries were removed.
 - Visiting the URL you're already on reloads the page instead of adding a duplicate entry, the way real browsers behave.
+
+### Working websites
+Every link, card and search box inside a page is a real navigation: it adds an entry to the tab's history, so Back and Forward walk through the site just like a real browser. Content is original sample data (no real logos or copyrighted media).
+
+| Site | What works |
+|---|---|
+| Google | Search **anything**: results from every simulated site, a video row, a knowledge panel, related searches, plus Images, Videos, News and Shopping tabs. Also Maps and News pages |
+| YouTube | Home with category chips, Trending, Subscriptions, Shorts, search results, channel pages and a watch page with a **working player** (play, pause, seek), like, subscribe, comments and "Up next" |
+| Spotify | Home, playlists and artist pages with a **now-playing bar** (play/pause, next/previous, seek, auto-advance), liked songs, Browse genres and song search |
+| Netflix | Browse rows, TV Shows, Movies, title pages with episodes, a **player**, **My List** (add/remove) and search |
+| Amazon / Flipkart | Categories, product search, product pages, **Add to Cart**, cart with remove and a simulated checkout |
+| GitHub | Explore, Trending, Pull requests, user pages, repository pages with a file list, **code viewer**, issues and repository search |
+| Wikipedia | Featured articles, any article, Random article and search |
+| Stack Overflow | Questions, tags, users, question pages with answers and **voting**, search |
+| Reddit | Subreddits, posts and comments |
+| WhatsApp | Chats, status and calls; open a chat and **send messages** (you get a reply) |
+| Instagram / Facebook / X / LinkedIn | Feeds with likes, profiles, explore grids, groups, marketplace, jobs and notifications |
+
+Every page also has an **Open real site** button that opens the real address in a new browser tab.
+
+### Cookies
+- Each website sets its own **first-party cookies** when you visit it (for example a session id, preferences and analytics ids), and embedded ad networks can set **third-party cookies**.
+- The 🍪 badge in the address bar shows how many cookies the current site has stored. Click it to jump to the **Cookies** panel.
+- The Cookies panel shows totals (cookies, sites, total size, third-party, session) and a per-site list with a usage bar. Expand a site to see each cookie's name, value, size and expiry. Delete one cookie, clear one site or clear everything.
+- **Block third-party cookies** removes existing tracker cookies and stops new ones.
+- Cookies are saved with the session, survive a refresh, and are checked by the consistency checker.
+
+### Incognito mode (completely private)
+- Open it with the **Incognito** button in the header, *Settings → New Incognito window*, or **Alt+Shift+N**. The whole app switches to a dark purple Incognito theme with a banner.
+- Incognito is a **separate in-memory window**. Its tabs are named *Private tab N*, and it has its own back/forward stacks and its own cookie jar.
+- Nothing from it is ever kept: no browsing history, no recently closed tabs, no bookmarks, no exports, and **nothing is written to LocalStorage**. Third-party cookies are blocked.
+- You can switch back to the normal window and return; Incognito stays open in the background. **Close Incognito** (or closing its last tab) deletes all of its tabs, cookies, carts and chats.
+- A dedicated, critical **privacy check** proves it: it fails if Incognito ever records history or closed tabs, if a private tab appears in the normal window, or if any private data shows up in the raw LocalStorage text.
 
 ### Tabs
 - New, switch, close, **duplicate**, **reopen recently closed** (last 10, with full history and position).
@@ -68,10 +101,11 @@ node tests/engine.test.js
 ### Dashboard (collapsible sidebar)
 - **History**: every visit with title, URL, time and tab. Grouped by day, newest first, with *Current* / *Open in Tab N* indicators. Search, filter by date (today, yesterday, 7 days, 30 days, or a specific date), remove single entries, clear all, and click to revisit.
 - **Activity**: every action with its type, target, timestamp and Success/Failed result. Search, filter by result, clear.
-- **Stats**: pages visited, tabs created, open tabs, back/forward operations, actions, consistency checks run, refreshes, history records, recently closed. Includes a per-tab overview table.
-- **Health**: live results of the 12 consistency checks, with a manual "Run now" and a "Repair state" button.
+- **Stats**: pages visited, tabs created, open tabs, back/forward operations, actions, consistency checks run, refreshes, history records, recently closed, cookies stored and sites with cookies. Includes a per-tab overview table.
+- **Health**: live results of the 14 consistency checks, with a manual "Run now" and a "Repair state" button.
 - **Tabs**: searchable open tabs and bookmarks.
 - **Closed**: the recently closed tabs viewer (see below).
+- **Cookies**: cookies per site, with delete, clear and third-party blocking.
 
 ### Recently closed tabs viewer
 - A **Closed** button in the tab bar shows how many tabs are waiting to be reopened. Click it, or press **Alt+Shift+C**, to open the list. The same list is in the sidebar's **Closed** panel.
@@ -102,6 +136,7 @@ Browsers reserve some Ctrl/Cmd shortcuts for themselves (Chrome never hands Ctrl
 | Close tab | Ctrl/Cmd + W · Alt + W |
 | Reopen closed tab | Ctrl/Cmd + Shift + T · Alt + Shift + T |
 | Show recently closed tabs | Alt + Shift + C |
+| New Incognito window / switch to it | Ctrl/Cmd + Shift + N · Alt + Shift + N |
 | Focus address bar | Ctrl/Cmd + L · Alt + L · F6 |
 | Open history | Ctrl/Cmd + H · Alt + H |
 | Duplicate tab | Alt + D |
@@ -119,18 +154,21 @@ server/
 ├── css/style.css              Design tokens, light/dark themes, responsive rules
 ├── js/
 │   ├── siteRegistry.js        URL normalisation/validation + simulated site profiles
+│   ├── siteContent.js         Sample content (videos, playlists, shows, products, repos…), search index, page titles
 │   ├── historyManager.js      Tab stacks (push with forward truncation) + global history log
 │   ├── actionLogger.js        Activity log
 │   ├── tabManager.js          Create / switch / close / duplicate / reopen (one or all) / move / pin / cycle
+│   ├── cookieManager.js       Cookie jar: set on visit, third-party blocking, totals, delete/clear
 │   ├── browserEngine.js       visitPage / goBack / goForward / goToIndex / refreshPage
-│   ├── consistencyChecker.js  12 validation checks + repairState
+│   ├── consistencyChecker.js  14 validation checks + repairState
 │   ├── storageManager.js      LocalStorage save/load, sanitising, export/import, theme
 │   ├── uiManager.js           Rendering only (reads state, never mutates it)
+│   ├── siteRenderer.js        The simulated websites: pages, players, carts, chats
 │   └── app.js                 Controller: events, shortcuts, the act → render → validate → save loop
 └── tests/engine.test.js       Node test suite (required scenarios + edge cases)
 ```
 
-The engine modules (everything except `uiManager.js` and `app.js`) don't touch the DOM. They work both in the browser (as globals) and in Node (via `require`), which is how the test suite runs them.
+The engine modules (everything except `uiManager.js`, `siteRenderer.js` and `app.js`) don't touch the DOM. They work both in the browser (as globals) and in Node (via `require`), which is how the test suite runs them.
 
 ### State shape
 
@@ -214,6 +252,8 @@ Clearing browsing history only clears the History dashboard, not the tabs' back/
 | 10 | Tab bar | The tab strip shows exactly the open tabs, in order, with the active one highlighted |
 | 11 | Tab titles | Each tab's title matches its current page |
 | 12 | Statistics | All counters are non-negative integers, and no more tabs are open than were ever created |
+| 13 | Cookies | Every cookie is well formed, ids are unique, limits are respected, and no third-party cookie exists while blocking is on |
+| 14 | Incognito privacy *(critical)* | Incognito has no history or closed tabs and only private tabs; the normal window contains no private tab, entry or history; LocalStorage contains no Incognito data at all |
 
 When a check fails, the header pill turns amber or red, the Health panel lists the exact problems, a **Consistency Check / Failed** entry is written to the Activity log, and saving is paused until the state is repaired. Try it from *Settings → Checker demo*.
 
@@ -233,6 +273,8 @@ Data loaded from LocalStorage or an imported file is never trusted. `StorageMana
 | 6 | Several tabs and pages, save, reload | Tabs, histories, positions, active tab and logs restored, and new ids don't collide |
 | 7 | Navigate and corrupt the state in four different ways | Checks run once per action, report *All Checks Passed* when healthy, and catch each corruption |
 
+Cookies, Incognito and the websites are covered too: cookies set, counted, deleted and cleared; third-party blocking; cookies surviving a reload; Incognito keeping no history, closed tabs or saved data; the privacy check catching leaks; search for any query; and real page titles and history entries for pages inside sites.
+
 Edge cases also covered: back/forward with nowhere to go, empty/invalid/unsafe URLs, URL normalisation, re-visiting the current page, closing the last tab, reopening closed tabs (any one, all at once, removing and clearing the list), clearing history with tabs open, history search and date filters, pinning and reordering, corrupted LocalStorage, export → import round trips with invalid files rejected, the per-tab history limit, and activity-log filtering.
 
 ```
@@ -244,6 +286,6 @@ Required scenarios
   ✓ Test 5: Duplicate tab, then navigate the copy
   ✓ Test 6: Persistence (save → reload restores tabs and histories)
   ✓ Test 7: Consistency checker runs and detects real problems
-  … 14 edge-case tests …
-21 passed, 0 failed
+  … edge cases, closed tabs, cookies, Incognito and websites …
+28 passed, 0 failed
 ```

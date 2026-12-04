@@ -42,6 +42,12 @@
 
   function fail(code, error) { return { ok: false, code, error }; }
 
+  // Optional: richer page titles from the simulated sites' content catalog.
+  function siteContent() {
+    if (root.SiteContent) return root.SiteContent;
+    try { return typeof require === 'function' ? require('./siteContent.js') : null; } catch (e) { return null; }
+  }
+
   function isValidHost(host) {
     if (!host || host.length > 253) return false;
     if (host === 'localhost') return true;
@@ -128,6 +134,10 @@
       const q = parsed.searchParams.get('q');
       if (q) return { ok: true, isSearch: true, url, host: bareHost, title: q + ' - Google Search' };
     }
+
+    const content = siteContent();
+    const nice = content ? content.resolveTitle(url) : null;
+    if (nice) return { ok: true, isSearch: false, url, host: bareHost, title: nice };
 
     const name = siteNameForHost(bareHost);
     const seg = prettySegment(path);

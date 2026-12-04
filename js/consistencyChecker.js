@@ -193,6 +193,46 @@
     return issues;
   }
 
+  // 13. Cookies are well-formed and respect the third-party setting.
+  function validateCookies(state) {
+    if (state.cookies === undefined) return [];
+    if (!Array.isArray(state.cookies)) return ['cookies is not an array.'];
+    const issues = [];
+    const keys = new Set();
+    const now = Date.now();
+    state.cookies.forEach((c, i) => {
+      if (!c || typeof c.domain !== 'string' || typeof c.name !== 'string' || typeof c.value !== 'string') { issues.push('Cookie #' + i + ' is malformed.'); return; }
+      const key = c.domain + '|' + c.name;
+      if (keys.has(key)) issues.push('Cookie "' + c.name + '" is stored twice for ' + c.domain + '.');
+      keys.add(key);
+      if (c.size !== c.name.length + c.value.length) issues.push('Cookie "' + c.name + '" on ' + c.domain + ' reports the wrong size.');
+      if (c.expiresAt !== null && c.expiresAt <= now - 1000) issues.push('Expired cookie "' + c.name + '" on ' + c.domain + ' was not removed.');
+      if (c.thirdParty && state.settings && state.settings.blockThirdPartyCookies) issues.push('Third-party cookie "' + c.name + '" exists although third-party cookies are blocked.');
+      if (state.incognito && !/^pk/.test(String(c.id))) issues.push('A normal-window cookie leaked into Incognito.');
+      if (!state.incognito && /^pk/.test(String(c.id))) issues.push('An Incognito cookie leaked into the normal window.');
+    });
+    return issues;
+  }
+
+  // 14. Incognito stays private: nothing recorded, nothing persisted, nothing leaked between windows.
+  const PRIVATE_IN_STORAGE = /"(incognito-\d+|pe\d+|pk\d+)"/;
+  function validatePrivacy(state, ui, ctx) {
+    const issues = [];
+    const tabs = tabsOf(state);
+    if (state.incognito) {
+      if ((state.globalHistory || []).length) issues.push('Incognito recorded ' + state.globalHistory.length + ' browsing-history record(s).');
+      if ((state.closedTabs || []).length) issues.push('Incognito remembered ' + state.closedTabs.length + ' closed tab(s).');
+      tabs.forEach((t) => { if (!TabManager.isPrivateId(t.id)) issues.push(name(t) + ' in the Incognito window is not a private tab.'); });
+    } else {
+      tabs.forEach((t) => { if (TabManager.isPrivateId(t.id)) issues.push('Private tab "' + t.id + '" is open in the normal window.'); });
+      (state.globalHistory || []).forEach((r) => { if (TabManager.isPrivateId(r.tabId) || /^pe/.test(String(r.entryId))) issues.push('Browsing history contains a visit from Incognito.'); });
+      (state.closedTabs || []).forEach((c) => { if (c && c.tab && TabManager.isPrivateId(c.tab.id)) issues.push('Recently closed list contains an Incognito tab.'); });
+    }
+    if (ctx && typeof ctx.persistedRaw === 'string' && PRIVATE_IN_STORAGE.test(ctx.persistedRaw)) issues.push('Incognito data was found in LocalStorage.');
+    if (ctx && ctx.persistedRaw && /"incognito"\s*:\s*true/.test(ctx.persistedRaw)) issues.push('An Incognito session was written to LocalStorage.');
+    return Array.from(new Set(issues));
+  }
+
   const CHECKS = [
     { id: 'history-valid', label: 'Every tab has a valid browsing history', fn: validateHistory, critical: true },
     { id: 'index-valid', label: 'Every tab has a valid current index', fn: validateIndexType, critical: true },
@@ -205,14 +245,16 @@
     { id: 'displayed-url', label: 'Displayed URL matches current entry', fn: validateDisplayedUrl, critical: false },
     { id: 'tab-strip', label: 'Tab bar matches open tabs', fn: validateTabStrip, critical: false },
     { id: 'tab-titles', label: 'Tab titles match current pages', fn: validateTitles, critical: false },
-    { id: 'stats', label: 'Statistics are valid counters', fn: validateStats, critical: false }
+    { id: 'stats', label: 'Statistics are valid counters', fn: validateStats, critical: false },
+    { id: 'cookies', label: 'Cookies are valid and respect blocking', fn: validateCookies, critical: false },
+    { id: 'privacy', label: 'Incognito stays private (nothing saved or leaked)', fn: validatePrivacy, critical: true }
   ];
 
-  function runAllChecks(state, ui) {
+  function runAllChecks(state, ui, ctx) {
     if (state && state.stats && Number.isInteger(state.stats.checksRun)) state.stats.checksRun += 1;
     const results = CHECKS.map((c) => {
       let out;
-      try { out = c.fn(state, ui); } catch (err) { out = ['Checker crashed: ' + (err && err.message ? err.message : String(err))]; }
+      try { out = c.fn(state, ui, ctx); } catch (err) { out = ['Checker crashed: ' + (err && err.message ? err.message : String(err))]; }
       if (out === SKIP) return { id: c.id, label: c.label, critical: c.critical, status: 'skipped', issues: [] };
       return { id: c.id, label: c.label, critical: c.critical, status: out.length ? 'failed' : 'passed', issues: out };
     });
@@ -247,7 +289,7 @@
     const usedArrays = new Set();
     const usedEntries = new Set();
     state.tabs.forEach((t) => {
-      if (typeof t.id !== 'string' || !t.id || ids.has(t.id)) { t.id = HistoryManager.nextId(state, 'tab', 'tab-'); fixes.push('Gave a tab a new unique id (' + t.id + ').'); }
+      if (typeof t.id !== 'string' || !t.id || ids.has(t.id)) { t.id = HistoryManager.nextId(state, 'tab', state.incognito ? 'incognito-' : 'tab-'); fixes.push('Gave a tab a new unique id (' + t.id + ').'); }
       ids.add(t.id);
       if (!Array.isArray(t.history)) { t.history = []; fixes.push(name(t) + ': rebuilt missing history.'); }
       if (usedArrays.has(t.history)) { t.history = t.history.slice(); fixes.push(name(t) + ': un-shared its history array.'); }
@@ -256,7 +298,7 @@
       t.history = cleaned.map((e) => {
         if (usedEntries.has(e) || typeof e.id !== 'string') {
           fixes.push(name(t) + ': copied a shared/unnamed entry.');
-          return { id: HistoryManager.nextId(state, 'entry', 'e'), url: e.url, title: String(e.title || e.url), visitedAt: Number(e.visitedAt) || Date.now() };
+          return { id: HistoryManager.nextId(state, 'entry', HistoryManager.entryPrefix(state)), url: e.url, title: String(e.title || e.url), visitedAt: Number(e.visitedAt) || Date.now() };
         }
         return e;
       });
@@ -279,6 +321,29 @@
       if (!Number.isInteger(state.stats[k]) || state.stats[k] < 0) { state.stats[k] = Math.max(0, Math.floor(Number(state.stats[k]) || 0)); fixes.push('Reset statistic "' + k + '".'); }
     });
     if (state.stats.tabsCreated < state.tabs.length) state.stats.tabsCreated = state.tabs.length;
+    if (Array.isArray(state.cookies)) {
+      const seen = new Set();
+      const before = state.cookies.length;
+      state.cookies = state.cookies.filter((c) => {
+        if (!c || typeof c.name !== 'string' || typeof c.value !== 'string' || typeof c.domain !== 'string') return false;
+        const k = c.domain + '|' + c.name;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        if (c.thirdParty && state.settings && state.settings.blockThirdPartyCookies) return false;
+        if (c.expiresAt !== null && c.expiresAt <= Date.now()) return false;
+        c.size = c.name.length + c.value.length;
+        return true;
+      });
+      if (state.cookies.length !== before) fixes.push('Removed ' + (before - state.cookies.length) + ' invalid or blocked cookie(s).');
+    }
+    if (state.incognito) {
+      if (state.globalHistory.length) { state.globalHistory = []; fixes.push('Erased browsing history recorded in Incognito.'); }
+      if (state.closedTabs.length) { state.closedTabs = []; fixes.push('Erased closed tabs remembered in Incognito.'); }
+    } else {
+      const n = state.globalHistory.length;
+      state.globalHistory = state.globalHistory.filter((r) => !TabManager.isPrivateId(r.tabId) && !/^pe/.test(String(r.entryId)));
+      if (n !== state.globalHistory.length) fixes.push('Removed Incognito visits from browsing history.');
+    }
     state.lastNavigation = null;
     return fixes;
   }
@@ -286,7 +351,7 @@
   const ConsistencyChecker = {
     CHECKS, runAllChecks, repairState,
     validateTabs, validateHistory, validateActiveTab, validateNavigationIndex,
-    validateIndependence, validateForwardTruncation, validateNavButtons, validateDisplayedUrl
+    validateIndependence, validateForwardTruncation, validateNavButtons, validateDisplayedUrl, validateCookies, validatePrivacy
   };
 
   root.ConsistencyChecker = ConsistencyChecker;

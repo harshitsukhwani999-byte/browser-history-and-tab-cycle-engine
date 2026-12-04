@@ -19,7 +19,7 @@
 
   function makeTab(state, now) {
     return {
-      id: HistoryManager.nextId(state, 'tab', 'tab-'),
+      id: HistoryManager.nextId(state, 'tab', state.incognito ? 'incognito-' : 'tab-'),
       title: 'New Tab',
       history: [],
       currentIndex: -1,
@@ -28,8 +28,9 @@
     };
   }
 
-  function tabNumber(tab) { return tab ? String(tab.id).replace(/^tab-/, '') : '?'; }
-  function tabLabel(tab) { return 'Tab ' + tabNumber(tab); }
+  function isPrivateId(id) { return /^incognito-/.test(String(id)); }
+  function tabNumber(tab) { return tab ? String(tab.id).replace(/^(tab|incognito)-/, '') : '?'; }
+  function tabLabel(tab) { return (tab && isPrivateId(tab.id) ? 'Private tab ' : 'Tab ') + tabNumber(tab); }
 
   function getTab(state, id) { return state.tabs.find((t) => t.id === id) || null; }
   function getTabIndex(state, id) { return state.tabs.findIndex((t) => t.id === id); }
@@ -78,7 +79,7 @@
     const tab = state.tabs.splice(index, 1)[0];
     const wasActive = state.activeTabId === id;
 
-    if (tab.history.length > 0) {
+    if (tab.history.length > 0 && !state.incognito) { // Incognito tabs are never remembered once closed
       state.closedTabs.unshift({ closedId: HistoryManager.nextId(state, 'closed', 'c'), tab, index, closedAt: now || Date.now() });
       if (state.closedTabs.length > CLOSED_LIMIT) state.closedTabs.length = CLOSED_LIMIT;
     }
@@ -106,7 +107,7 @@
     if (index === -1) return { ok: false, error: 'Tab "' + id + '" does not exist.' };
     const src = state.tabs[index];
     const copy = makeTab(state, now);
-    copy.history = src.history.map((e) => ({ id: HistoryManager.nextId(state, 'entry', 'e'), url: e.url, title: e.title, visitedAt: e.visitedAt }));
+    copy.history = src.history.map((e) => ({ id: HistoryManager.nextId(state, 'entry', HistoryManager.entryPrefix(state)), url: e.url, title: e.title, visitedAt: e.visitedAt }));
     copy.currentIndex = src.currentIndex;
     copy.title = src.title;
     copy.pinned = src.pinned;
@@ -123,7 +124,7 @@
     if (i === -1) return { ok: false, error: 'That closed tab is no longer available.' };
     const record = state.closedTabs.splice(i, 1)[0];
     const tab = record.tab;
-    if (getTab(state, tab.id)) tab.id = HistoryManager.nextId(state, 'tab', 'tab-');
+    if (getTab(state, tab.id)) tab.id = HistoryManager.nextId(state, 'tab', state.incognito ? 'incognito-' : 'tab-');
     state.tabs.splice(Math.min(record.index, state.tabs.length), 0, tab);
     normalizeOrder(state);
     state.activeTabId = tab.id;
@@ -179,7 +180,7 @@
   }
 
   const TabManager = {
-    CLOSED_LIMIT, makeTab, tabLabel, tabNumber, getTab, getTabIndex, getActiveTab, pinnedCount, normalizeOrder,
+    CLOSED_LIMIT, makeTab, tabLabel, tabNumber, isPrivateId, getTab, getTabIndex, getActiveTab, pinnedCount, normalizeOrder,
     createTab, switchTab, cycleTab, closeTab, closeOtherTabs, duplicateTab, reopenClosedTab, reopenAllClosedTabs, removeClosedTab, clearClosedTabs, moveTab, togglePin
   };
 

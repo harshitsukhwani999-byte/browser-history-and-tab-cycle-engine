@@ -7,7 +7,7 @@
 (function (root) {
   'use strict';
 
-  const { SiteRegistry, HistoryManager, TabManager, BrowserEngine, ActionLogger } = root;
+  const { SiteRegistry, HistoryManager, TabManager, BrowserEngine, ActionLogger, CookieManager } = root;
 
   // ---------- icons ----------
   const P = {
@@ -38,7 +38,10 @@
     book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5V21h16"/>',
     globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>',
     reopen: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
-    trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'
+    trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+    cookie: '<path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/><path d="M8.5 8.5h.01M16 15.5h.01M12 12h.01M11 17h.01M7 14h.01"/>',
+    incognito: '<path d="M3 11h18M5 11l2-6h10l2 6"/><circle cx="7.5" cy="16" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/><path d="M10 16h4"/>',
+    external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14 21 3"/>'
   };
   const icon = (name) => '<svg viewBox="0 0 24 24" aria-hidden="true">' + (P[name] || '') + '</svg>';
 
@@ -82,7 +85,7 @@
       'stack-strip', 'bookmarks-bar', 'sidebar', 'history-list', 'log-list', 'stats-grid', 'tab-overview', 'health-summary', 'health-list',
       'repair-btn', 'system-status', 'system-status-text', 'system-status-count', 'sb-tab', 'sb-url', 'sb-health', 'sb-validation', 'sb-saved',
       'tab-search-results', 'tab-search-closed', 'tabs-panel-open', 'closed-tabs-list', 'closed-panel-list', 'closed-tabs-count', 'closed-tabs-btn', 'closed-tabs-sub', 'closed-panel-badge', 'closed-tabs-icon', 'tabs-panel-bookmarks', 'address-suggestions',
-      'toast-host', 'context-menu', 'history-date'].forEach((id) => { els[id] = $(id); });
+      'toast-host', 'context-menu', 'history-date', 'cookie-btn', 'cookie-list', 'cookie-totals', 'cookies-panel-badge', 'cookies-title', 'block-third-party', 'incognito-btn', 'incognito-btn-text', 'incognito-btn-icon', 'incognito-banner', 'incognito-banner-icon'].forEach((id) => { els[id] = $(id); });
 
     els['back-btn'].innerHTML = icon('back');
     els['forward-btn'].innerHTML = icon('forward');
@@ -95,6 +98,8 @@
     els['settings-btn'].innerHTML = icon('gear');
     els['bookmark-btn'].innerHTML = icon('star');
     els['closed-tabs-icon'].innerHTML = icon('reopen');
+    els['incognito-btn-icon'].innerHTML = icon('incognito');
+    els['incognito-banner-icon'].innerHTML = icon('incognito');
   }
 
   // ---------- tabs ----------
@@ -130,9 +135,21 @@
     els['address-icon'].innerHTML = icon(!entry ? 'search' : entry.url.startsWith('https://') ? 'lock' : 'info');
     els['address-icon'].title = !entry ? 'New Tab' : entry.url.startsWith('https://') ? 'Connection is secure (simulated)' : 'Not secure (simulated http)';
     const marked = !!entry && state.bookmarks.some((b) => b.url === entry.url);
-    els['bookmark-btn'].disabled = !entry;
+    els['bookmark-btn'].disabled = !entry || !!state.incognito;
     els['bookmark-btn'].classList.toggle('on', marked);
-    els['bookmark-btn'].title = marked ? 'Remove bookmark' : 'Bookmark this page';
+    els['bookmark-btn'].title = state.incognito ? 'Bookmarks are turned off in Incognito' : marked ? 'Remove bookmark' : 'Bookmark this page';
+    const cb = els['cookie-btn'];
+    if (entry) {
+      const host = SiteRegistry.hostOf(entry.url);
+      const own = CookieManager.cookiesForHost(state, host);
+      cb.hidden = false;
+      cb.innerHTML = icon('cookie') + '<span>' + own.length + '</span>';
+      cb.dataset.host = host;
+      cb.title = own.length + ' cookie' + (own.length === 1 ? '' : 's') + ' set by ' + host + (state.incognito ? ' (Incognito jar, deleted on close)' : '') + '. Click to manage.';
+    } else {
+      cb.hidden = true;
+      cb.dataset.host = '';
+    }
   }
 
   function renderSuggestions(state) {
@@ -178,15 +195,16 @@
     info.dataset.url = entry ? entry.url : '';
     if (entry) {
       info.innerHTML = favicon(entry.url) + '<div class="pi-text"><div class="pi-title">' + esc(entry.title) + '</div><div class="pi-url" id="page-url">' + esc(entry.url) + '</div></div>' +
-        '<span class="pi-badge">' + esc(TabManager.tabLabel(tab)) + ' · page ' + (tab.currentIndex + 1) + ' of ' + tab.history.length + '</span>';
+        '<span class="pi-badge">' + esc(TabManager.tabLabel(tab)) + ' · page ' + (tab.currentIndex + 1) + ' of ' + tab.history.length + '</span>' +
+        '<a class="btn small ghost real-link" href="' + esc(entry.url) + '" target="_blank" rel="noopener noreferrer" title="Open the real ' + esc(SiteRegistry.getProfile(entry.url).name) + ' page in a new browser tab">' + icon('external') + '<span>Open real site</span></a>';
     } else {
       info.innerHTML = favicon(null) + '<div class="pi-text"><div class="pi-title">New Tab</div><div class="pi-url" id="page-url">No page loaded</div></div>' +
         '<span class="pi-badge">' + esc(tab ? TabManager.tabLabel(tab) : 'No tab') + ' · empty history</span>';
     }
-    const key = (tab ? tab.id : '') + '|' + (entry ? entry.id : 'ntp') + '|' + ((opts && opts.reloadToken) || '');
+    const key = (state.incognito ? 'p|' : 'n|') + (tab ? tab.id : '') + '|' + (entry ? entry.id : 'ntp') + '|' + ((opts && opts.reloadToken) || '');
     const page = els['page'];
     if (key !== memo.pageKey || (opts && opts.forcePage)) {
-      page.innerHTML = entry ? renderSite(entry) : renderNewTab(state);
+      page.innerHTML = entry ? renderSite(entry, state) : renderNewTab(state);
       page.scrollTop = 0;
       page.classList.remove('page-enter');
       void page.offsetWidth; // restart the animation
@@ -198,6 +216,19 @@
   }
 
   function renderNewTab(state) {
+    if (state.incognito) {
+      const t = CookieManager.totals(state);
+      return '<div class="ntp ntp-private">' +
+        '<div class="incog-hero">' + icon('incognito') + '</div>' +
+        '<h2>You\'ve gone Incognito</h2>' +
+        '<p class="lead">Now you can browse privately. Other people using this device won\'t see your activity.</p>' +
+        '<form class="search-form" data-ntp-form><input class="input" name="q" placeholder="Search privately or enter a URL" aria-label="Enter a URL" autocomplete="off"><button class="btn primary" type="submit">Go</button></form>' +
+        '<div class="ntp-cols">' +
+        '<div class="ntp-box"><h3>This window won\'t save</h3><ul class="plain-list"><li>Your browsing history</li><li>Recently closed tabs</li><li>Cookies and site data (' + t.count + ' in this window right now)</li><li>Anything in LocalStorage or exports</li></ul></div>' +
+        '<div class="ntp-box"><h3>How it works here</h3><ul class="plain-list"><li>Separate in-memory state, never written to disk</li><li>Third-party cookies are blocked</li><li>The privacy check verifies nothing leaks</li><li>Close the window and everything is gone</li></ul></div>' +
+        '</div>' +
+        '<div class="shortcuts">' + SiteRegistry.SHORTCUTS.map((h) => 'https://' + h).map((u) => '<button type="button" class="shortcut"' + visitAttr(u) + '>' + favicon(u) + '<span>' + esc(SiteRegistry.getProfile(u).name) + '</span></button>').join('') + '</div></div>';
+    }
     const hour = new Date().getHours();
     const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
     const shortcuts = SiteRegistry.SHORTCUTS.map((h) => 'https://' + h)
@@ -262,7 +293,7 @@
     const q = String(query || '').trim().toLowerCase();
     const all = state.closedTabs;
     const list = all.filter((c) => !q || c.tab.title.toLowerCase().includes(q) || c.tab.history.some((h) => (h.url + ' ' + h.title).toLowerCase().includes(q)));
-    const empty = all.length
+    const empty = state.incognito ? '<div class="closed-empty">' + icon('incognito') + '<p>Incognito doesn\'t remember closed tabs.</p><p class="hint">A private tab is gone for good once you close it.</p></div>' : all.length
       ? '<p class="muted">No closed tab matches “' + esc(query) + '”.</p>'
       : '<div class="closed-empty">' + icon('reopen') + '<p>No recently closed tabs.</p><p class="hint">Close a tab that has pages in it and it will appear here, ready to reopen with its full history.</p></div>';
     const html = list.length ? list.map((c) => closedCard(c, all.indexOf(c))).join('') : empty;
@@ -276,91 +307,19 @@
   }
 
   // ---------- simulated websites ----------
-  const POOLS = {
-    videos: ['How browsers really work', 'Stacks vs queues in 5 minutes', 'Lo-fi beats to code to', 'Build a tab manager in vanilla JS', 'The History API explained', 'Top 10 keyboard shortcuts', 'A day in the life of a web developer', 'CSS Grid crash course', 'Why the back button breaks SPAs', 'Data structures for beginners', 'Hackathon vlog: 24 hours', 'LocalStorage vs IndexedDB'],
-    people: ['Aarav', 'Priya', 'Rohan', 'Ananya', 'Kabir', 'Meera', 'Ishaan', 'Diya', 'Vihaan', 'Sara', 'Arjun', 'Neha'],
-    posts: ['Just shipped my first browser engine project! 🚀', 'Sunset from the terrace tonight 🌇', 'Anyone else debugging at 2am? ☕', 'Hackathon prep: day 3. Coffee count: too many.', 'Finally understood linked lists today 🤯', 'Weekend trek photos are up!', 'Hot take: tabs > windows.', 'New blog post on stack data structures is live.'],
-    products: [['Wireless Earbuds', 1999], ['Mechanical Keyboard', 3499], ['USB-C Hub 7-in-1', 1299], ['Laptop Stand', 899], ['Smart Watch', 4999], ['Noise-cancelling Headphones', 7999], ['Portable SSD 1TB', 6499], ['Webcam 1080p', 2199], ['Desk Lamp LED', 749], ['Phone Tripod', 599]],
-    repos: [['vanilla-browser-engine', 'A tiny browser history simulator in plain JS', 'JavaScript'], ['awesome-data-structures', 'Curated list of data structure resources', 'Markdown'], ['tab-cycle', 'Keyboard-first tab switching', 'TypeScript'], ['stack-visualizer', 'Animate push/pop operations', 'JavaScript'], ['localstorage-kit', 'Safe wrappers around Web Storage', 'JavaScript'], ['css-minimal', 'A classless CSS starter', 'CSS']],
-    chats: ['See you at the hackathon!', 'Sent the slides 👍', 'Can you push the latest build?', 'Lunch at 1?', 'The demo went great 🎉', 'Voice message (0:42)']
-  };
-
-  function siteNav(p, url) {
-    const origin = (function () { try { return new URL(url).origin; } catch (e) { return 'https://' + p.host; } })();
-    return '<nav class="site-nav"><span class="site-brand"' + visitAttr(origin) + ' style="cursor:pointer">' + esc(p.name) + '</span>' +
-      p.links.map((l) => '<a' + visitAttr(origin + l[1]) + '>' + esc(l[0]) + '</a>').join('') + '</nav>';
+  // The rich, interactive pages live in siteRenderer.js.
+  function renderSite(entry, state) {
+    return root.SiteRenderer.render(entry, { incognito: !!state.incognito });
   }
-
-  function hero(entry, sub) {
-    return '<div class="site-hero"><div class="crumb">' + esc(entry.url) + '</div><h2>' + esc(entry.title) + '</h2><p>' + esc(sub) + '</p></div>';
-  }
-
-  function renderSite(entry) {
-    const p = SiteRegistry.getProfile(entry.url);
-    const r = rng(entry.url);
-    let url;
-    try { url = new URL(entry.url); } catch (e) { url = { pathname: '/', searchParams: new Map(), origin: 'https://' + p.host }; }
-    const origin = url.origin;
-    let body;
-
-    if (p.host === 'google.com' && url.pathname === '/search') {
-      const q = url.searchParams.get('q') || '';
-      const s = slug(q) || 'topic';
-      const results = [
-        ['https://wikipedia.org/wiki/' + encodeURIComponent(q.replace(/ /g, '_')), q + ' - Wikipedia', 'An overview of ' + q + ', its history and key concepts.'],
-        ['https://youtube.com/results?search_query=' + encodeURIComponent(q), q + ' - YouTube', 'Videos about ' + q + ' from creators around the world.'],
-        ['https://stackoverflow.com/questions/tagged/' + s, 'Questions tagged [' + s + '] - Stack Overflow', 'Developers discussing ' + q + '.'],
-        ['https://github.com/search?q=' + encodeURIComponent(q), 'Search results for ' + q + ' · GitHub', 'Repositories, code and issues mentioning ' + q + '.'],
-        ['https://' + s.slice(0, 40) + '.com', capital(q) + ' — Official site', 'Everything you need to know about ' + q + '.']
-      ];
-      body = '<div class="site-body"><p class="muted">About ' + (Math.floor(r() * 900) + 100) + ',000,000 results (0.' + Math.floor(r() * 90 + 10) + ' seconds) — simulated</p>' +
-        results.map((x) => '<div class="result"' + visitAttr(x[0]) + '><span class="r-url">' + esc(x[0]) + '</span><b>' + esc(x[1]) + '</b><p>' + esc(x[2]) + '</p></div>').join('') + '</div>';
-    } else if (p.category === 'search') {
-      body = '<div class="google-home"><div><div class="google-logo"><span>G</span><span>o</span><span>o</span><span>g</span><span>l</span><span>e</span></div>' +
-        '<form class="search-form" data-site-search="google"><input class="input" name="q" placeholder="Search Google (simulated)" aria-label="Search"><button class="btn primary" type="submit">Search</button></form>' +
-        '<p class="muted" style="margin-top:18px">' + esc(p.tagline) + '</p></div></div>';
-    } else if (p.category === 'video') {
-      body = '<div class="site-body">' + hero(entry, p.tagline) + '<div class="site-grid">' + pick(r, POOLS.videos, 8).map((v, i) => {
-        const id = slug(v).slice(0, 11);
-        return '<div class="card link"' + visitAttr(origin + '/watch?v=' + id) + '><div class="thumb">' + icon('play') + '</div><div class="card-body"><div class="card-title">' + esc(v) + '</div><div class="card-sub">' + esc(pick(r, POOLS.people, 1)[0]) + ' · ' + (Math.floor(r() * 900) + 10) + 'K views · ' + (i + 1) + 'd ago</div></div></div>';
-      }).join('') + '</div></div>';
-    } else if (p.category === 'social') {
-      body = '<div class="site-body"><div class="feed">' + hero(entry, p.tagline) + pick(r, POOLS.posts, 4).map((txt) => {
-        const who = pick(r, POOLS.people, 1)[0];
-        return '<div class="card post"><div class="post-head"><span class="avatar">' + esc(who.charAt(0)) + '</span><div><b>' + esc(who) + '</b><div class="card-sub">' + (Math.floor(r() * 23) + 1) + 'h · Public</div></div></div>' +
-          '<div>' + esc(txt) + '</div>' + (r() > 0.4 ? '<div class="thumb">' + icon('image') + '</div>' : '') +
-          '<div class="post-actions"><span>♥ ' + Math.floor(r() * 900) + '</span><span>💬 ' + Math.floor(r() * 90) + '</span><a' + visitAttr(origin + '/' + slug(who)) + ' style="cursor:pointer;color:var(--accent)">View profile</a></div></div>';
-      }).join('') + '</div></div>';
-    } else if (p.category === 'shop') {
-      body = '<div class="site-body">' + hero(entry, p.tagline) + '<div class="site-grid">' + pick(r, POOLS.products, 8).map((x) =>
-        '<div class="card link"' + visitAttr(origin + '/dp/' + slug(x[0])) + '><div class="thumb square">' + icon('cart') + '</div><div class="card-body"><div class="card-title">' + esc(x[0]) + '</div><div class="card-sub">★ ' + (3.5 + r() * 1.5).toFixed(1) + ' · Free delivery</div><div class="price">₹' + x[1].toLocaleString('en-IN') + '</div></div></div>').join('') + '</div></div>';
-    } else if (p.category === 'code') {
-      body = '<div class="site-body">' + hero(entry, p.tagline) + pick(r, POOLS.repos, 5).map((x) => {
-        const owner = slug(pick(r, POOLS.people, 1)[0]);
-        return '<div class="repo-row"' + visitAttr(origin + '/' + owner + '/' + x[0]) + '>' + icon('code') + '<div><b>' + esc(owner + ' / ' + x[0]) + '</b><div class="card-sub">' + esc(x[1]) + '</div><div style="margin-top:6px"><span class="tag">' + esc(x[2]) + '</span><span class="tag">★ ' + Math.floor(r() * 9000 + 100) + '</span></div></div></div>';
-      }).join('') + '</div>';
-    } else if (p.category === 'reference') {
-      const topic = entry.title.replace(/ – .*$/, '');
-      body = '<div class="site-body"><div class="article">' + hero(entry, 'From Wikipedia, the free encyclopedia (simulated)') +
-        '<p><b>' + esc(topic) + '</b> is a topic with a long and interesting history. This simulated article exists so you can practise navigating between pages and watch the history stack grow.</p>' +
-        '<h3>Overview</h3><p>A browser keeps a <a' + visitAttr('https://wikipedia.org/wiki/Stack_(data_structure)') + '>stack</a> of visited pages for every tab. Going back moves a pointer, it does not delete anything, while visiting a new page discards the forward entries.</p>' +
-        '<h3>See also</h3><p>' + ['Web browser', 'Hyperlink', 'URL', 'Tab (interface)', 'Linked list'].map((t) => '<a' + visitAttr('https://wikipedia.org/wiki/' + t.replace(/ /g, '_')) + '>' + esc(t) + '</a>').join(' · ') + '</p></div></div>';
-    } else if (p.category === 'chat') {
-      body = '<div class="site-body"><div class="feed">' + hero(entry, p.tagline) + pick(r, POOLS.people, 6).map((who) =>
-        '<div class="chat-row"' + visitAttr(origin + '/chat/' + slug(who)) + '><span class="avatar">' + esc(who.charAt(0)) + '</span><div style="flex:1"><b>' + esc(who) + '</b><div class="card-sub">' + esc(pick(r, POOLS.chats, 1)[0]) + '</div></div><span class="card-sub">' + (Math.floor(r() * 12) + 1) + ':' + String(Math.floor(r() * 60)).padStart(2, '0') + '</span></div>').join('') + '</div></div>';
-    } else {
-      body = '<div class="site-body">' + hero(entry, p.tagline + ' — this is a simulated page; no real network request was made.') + '<div class="site-grid">' +
-        [['Getting started', '/docs'], ['Latest news', '/news'], ['Pricing', '/pricing'], ['Community', '/community']].map((x) =>
-          '<div class="card link"' + visitAttr(origin + x[1]) + '><div class="thumb">' + icon('globe') + '</div><div class="card-body"><div class="card-title">' + esc(x[0]) + '</div><div class="card-sub">' + esc(p.host + x[1]) + '</div></div></div>').join('') + '</div></div>';
-    }
-    return '<div class="site" style="--site:' + esc(p.color) + '">' + siteNav(p, entry.url) + body + '</div>';
-  }
-  function capital(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
 
   // ---------- sidebar panels ----------
   function renderHistory(state, filter) {
-    const list = HistoryManager.searchHistory(state, filter || {});
     const host = els['history-list'];
+    if (state.incognito) {
+      host.innerHTML = '<div class="closed-empty">' + icon('incognito') + '<p>History is off in Incognito.</p><p class="hint">Pages you visit in this window are never added to history. Each private tab still has its own back / forward stack, which is deleted when the tab closes.</p></div>';
+      return;
+    }
+    const list = HistoryManager.searchHistory(state, filter || {});
     if (!list.length) {
       host.innerHTML = '<p class="muted">' + (state.globalHistory.length ? 'No history matches your search or date filter.' : 'No browsing history yet. Visit a page to start.') + '</p>';
       return;
@@ -399,7 +358,8 @@
     const items = [
       ['Pages visited', s.pagesVisited], ['Tabs created', s.tabsCreated], ['Open tabs', state.tabs.length], ['Back operations', s.backOps],
       ['Forward operations', s.forwardOps], ['Actions performed', s.actions], ['Consistency checks', s.checksRun], ['Refreshes', s.refreshes],
-      ['History records', state.globalHistory.length], ['Recently closed', state.closedTabs.length]
+      ['History records', state.globalHistory.length], ['Recently closed', state.closedTabs.length],
+      ['Cookies stored', CookieManager.totals(state).count], ['Sites with cookies', CookieManager.totals(state).domains]
     ];
     els['stats-grid'].innerHTML = items.map((it) => {
       const changed = memo.stats[it[0]] !== undefined && memo.stats[it[0]] !== it[1];
@@ -447,6 +407,73 @@
       const e = BrowserEngine.getCurrentEntry(c.tab);
       return '<button type="button" data-reopen="' + esc(c.closedId) + '">' + favicon(e && e.url) + '<span class="menu-item-text"><b>' + esc(c.tab.title) + '</b><small>' + c.tab.history.length + ' pages · closed ' + esc(fmtTime(c.closedAt)) + '</small></span></button>';
     }).join('') : '<div class="muted">Nothing recently closed.</div>';
+  }
+
+  // ---------- cookies ----------
+  function fmtBytes(n) { return n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB'; }
+  function expiry(c) {
+    if (c.expiresAt === null) return 'Session (deleted when the window closes)';
+    const days = Math.round((c.expiresAt - Date.now()) / 86400000);
+    return days > 60 ? 'Expires in ' + Math.round(days / 30) + ' months' : 'Expires in ' + Math.max(days, 0) + ' days';
+  }
+  function renderCookies(state, view) {
+    const v = view || {};
+    const t = CookieManager.totals(state);
+    const entry = BrowserEngine.getCurrentEntry(TabManager.getActiveTab(state));
+    const currentHost = entry ? SiteRegistry.hostOf(entry.url) : '';
+    els['cookies-title'].textContent = state.incognito ? 'Cookies (Incognito jar)' : 'Cookies';
+    els['cookies-panel-badge'].textContent = t.count || '';
+    els['block-third-party'].checked = !!state.settings.blockThirdPartyCookies;
+    els['cookie-totals'].innerHTML = [['Cookies', t.count], ['Sites', t.domains], ['Total size', fmtBytes(t.size)], ['Third-party', t.thirdParty], ['Session', t.session]]
+      .map((x) => '<div class="stat"><div class="v">' + esc(x[1]) + '</div><div class="k">' + esc(x[0]) + '</div></div>').join('');
+    const groups = CookieManager.groupByDomain(state, v.cookieQuery);
+    const max = groups.reduce((m, g) => Math.max(m, g.cookies.length), 1);
+    els['cookie-list'].innerHTML = groups.length ? groups.map((g) => {
+      const open = v.cookieOpen && v.cookieOpen.has(g.domain);
+      const here = g.domain === currentHost;
+      return '<div class="cookie-site' + (open ? ' open' : '') + (here ? ' here' : '') + '">' +
+        '<div class="cookie-site-head" data-cookie-toggle="' + esc(g.domain) + '">' + (g.thirdParty ? '<span class="favicon tracker">' + icon('alert') + '</span>' : favicon('https://' + g.domain)) +
+        '<div class="row-main"><div class="row-title">' + esc(g.domain) + (here ? ' <span class="badge current">This site</span>' : '') + (g.thirdParty ? ' <span class="badge failed">Third-party</span>' : '') + '</div>' +
+        '<div class="row-sub">' + g.cookies.length + ' cookie' + (g.cookies.length === 1 ? '' : 's') + ' · ' + fmtBytes(g.size) + ' · used ' + esc(relTime(g.lastAccessed)) + '</div>' +
+        '<div class="cookie-bar"><span style="width:' + Math.round((g.cookies.length / max) * 100) + '%"></span></div></div>' +
+        '<button type="button" class="btn ghost danger small" data-cookie-clear-domain="' + esc(g.domain) + '">Clear</button>' +
+        '<span class="chev">' + icon('chevron') + '</span></div>' +
+        (open ? '<div class="cookie-items">' + g.cookies.map((c) =>
+          '<div class="cookie-item"><div class="row-main"><div class="row-title"><code>' + esc(c.name) + '</code></div>' +
+          '<div class="row-sub">' + esc(c.value.slice(0, 28)) + (c.value.length > 28 ? '…' : '') + ' · ' + c.size + ' B · ' + esc(expiry(c)) + (c.thirdParty ? ' · set via ' + esc(c.setBy) : '') + '</div></div>' +
+          '<button type="button" class="icon-btn small" data-cookie-delete="' + esc(c.id) + '" aria-label="Delete cookie" title="Delete this cookie">' + icon('close') + '</button></div>').join('') + '</div>' : '') +
+        '</div>';
+    }).join('') : '<div class="closed-empty">' + icon('cookie') + '<p>' + (t.count ? 'No cookies match “' + esc(v.cookieQuery) + '”.' : 'No cookies stored yet.') + '</p><p class="hint">Visit a website and it will set cookies here.</p></div>';
+    document.querySelectorAll('[data-cookie-cmd="clear-all"]').forEach((b) => { b.disabled = t.count === 0; });
+  }
+
+  // ---------- windows (normal / incognito) ----------
+  function renderWindowChrome(state, view) {
+    const priv = !!state.incognito;
+    const v = view || {};
+    els['app'].classList.toggle('incognito', priv);
+    document.documentElement.classList.toggle('incognito-mode', priv);
+    els['incognito-banner'].hidden = !priv;
+    const btn = els['incognito-btn'];
+    btn.classList.toggle('on', priv);
+    if (priv) {
+      els['incognito-btn-text'].textContent = 'Normal window';
+      btn.title = 'Switch back to your normal window (Incognito stays open)';
+    } else if (v.privateTabs) {
+      els['incognito-btn-text'].textContent = 'Incognito · ' + v.privateTabs;
+      btn.title = 'Switch to your open Incognito window (' + v.privateTabs + ' tab' + (v.privateTabs === 1 ? '' : 's') + ')';
+    } else {
+      els['incognito-btn-text'].textContent = 'Incognito';
+      btn.title = 'Open an Incognito window (Alt+Shift+N)';
+    }
+    document.querySelectorAll('#settings-menu [data-cmd="export"], #settings-menu [data-cmd="import"], #settings-menu [data-cmd="reset"]').forEach((b) => {
+      b.disabled = priv;
+      b.title = priv ? 'Not available in Incognito' : '';
+    });
+    const inc = document.querySelector('#settings-menu [data-cmd="incognito"]');
+    if (inc) inc.textContent = priv ? 'Back to normal window' : v.privateTabs ? 'Switch to Incognito window' : 'New Incognito window';
+    els['closed-tabs-btn'].disabled = priv;
+    els['closed-tabs-btn'].title = priv ? 'Incognito does not remember closed tabs' : 'Recently closed tabs (reopen with Ctrl/Cmd+Shift+T or Alt+Shift+T)';
   }
 
   // ---------- health ----------
@@ -516,6 +543,8 @@
     renderStats(state);
     renderTabsPanel(state, v.tabsQuery);
     renderClosedTabs(state, v.closedQuery);
+    renderCookies(state, v);
+    renderWindowChrome(state, v);
     renderSuggestions(state);
   }
 
@@ -599,7 +628,7 @@
   const UIManager = {
     icon, esc, init, renderAll, renderTabs, renderHistory, renderActivityLogs, renderStats, renderStack, renderTabsPanel, renderTabSearch, renderClosedTabs,
     updateNavigationButtons, updateCurrentPage, renderChecker, updateSystemStatus: renderChecker, renderStatusBar, renderSidebar, renderTheme,
-    snapshot, toast, showContextMenu, hideContextMenu, confirmDialog, flashAddressError
+    renderCookies, renderWindowChrome, snapshot, toast, showContextMenu, hideContextMenu, confirmDialog, flashAddressError
   };
 
   root.UIManager = UIManager;

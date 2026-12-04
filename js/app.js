@@ -9,11 +9,13 @@
 (function () {
   'use strict';
 
-  const { HistoryManager, ActionLogger, TabManager, BrowserEngine, ConsistencyChecker, StorageManager, UIManager: UI } = window;
+  const { HistoryManager, ActionLogger, TabManager, BrowserEngine, ConsistencyChecker, StorageManager, CookieManager, SiteRenderer, UIManager: UI } = window;
   const A = ActionLogger.ACTIONS;
   const $ = (id) => document.getElementById(id);
 
-  let state;
+  let state;                 // the window on screen (normal or Incognito)
+  let normalState;           // the normal window: validated and saved to LocalStorage
+  let privateState = null;   // the Incognito window: memory only, discarded on close
   let theme = StorageManager.loadTheme();
   let lastReport = null;
   let uiFault = false;
@@ -25,6 +27,9 @@
     logFilter: { query: '', result: 'all' },
     tabsQuery: '',
     closedQuery: '',
+    cookieQuery: '',
+    cookieOpen: new Set(),
+    privateTabs: 0,
     addressDirty: false,
     removed: null,
     reloadToken: 0
@@ -48,6 +53,7 @@
   }
 
   function commit() {
+    view.privateTabs = !state.incognito && privateState ? privateState.tabs.length : 0;
     try {
       UI.renderAll(state, view);
     } catch (err) {
@@ -64,13 +70,15 @@
   }
 
   function validate() {
-    const report = ConsistencyChecker.runAllChecks(state, UI.snapshot());
+    const report = ConsistencyChecker.runAllChecks(state, UI.snapshot(), { persistedRaw: StorageManager.readRaw() });
     lastReport = report;
     let saveInfo;
     if (report.failed > 0) {
       ActionLogger.logAction(state, A.CHECK, report.failed + ' check(s) failed', 'Failed', report.issues.join(' | '), { countAsAction: false });
       UI.renderActivityLogs(state, view.logFilter);
       saveInfo = 'Not saved – state has issues';
+    } else if (state.incognito) {
+      saveInfo = 'Incognito – nothing is saved';
     } else {
       const res = StorageManager.saveState(state);
       if (!res.ok) {
@@ -86,7 +94,7 @@
   }
 
   function quietSave() {
-    if (lastReport && lastReport.failed === 0) StorageManager.saveState(state);
+    if (!state.incognito && lastReport && lastReport.failed === 0) StorageManager.saveState(state);
   }
 
   const label = (tab) => TabManager.tabLabel(tab);
@@ -121,6 +129,10 @@
         UI.toast('Forward history replaced: removed ' + names, 'warn');
       }
       if (res.trimmed.length) msg += ' · trimmed ' + res.trimmed.length + ' oldest entr' + (res.trimmed.length === 1 ? 'y' : 'ies') + ' (limit ' + HistoryManager.LIMITS.TAB_HISTORY + ')';
+      if (res.cookies && (res.cookies.created || res.cookies.blocked)) {
+        msg += ' · cookies: ' + res.cookies.created + ' new' + (res.cookies.blocked ? ', ' + res.cookies.blocked + ' third-party blocked' : '');
+      }
+      if (state.incognito) msg += ' · private: not added to history';
       log(source === 'history' ? A.REVISIT : A.VISIT, res.entry.title + ' (' + res.entry.url + ')', 'Success', msg);
     });
   }
@@ -186,12 +198,14 @@
   }
 
   function closeTab(id) {
+    if (state.incognito && state.tabs.length === 1 && TabManager.getTab(state, id)) { closeIncognito(); return; }
     act(() => {
       const r = TabManager.closeTab(state, id);
       if (!r.ok) { log(A.CLOSE_TAB, id, 'Failed', r.error); UI.toast(r.error, 'error'); return; }
       view.addressDirty = false;
       const now = TabManager.getActiveTab(state);
       const msg = r.replacement ? 'Last tab closed, so a fresh New Tab was opened.' : r.wasActive ? 'Switched to ' + label(now) + '.' : 'Active tab unchanged.';
+      if (state.incognito) { log(A.CLOSE_TAB, label(r.tab), 'Success', msg + ' Private tab discarded with its history.'); return; }
       log(A.CLOSE_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', msg + (r.tab.history.length ? ' Saved to recently closed.' : ''));
       if (r.tab.history.length) UI.toast('Closed ' + label(r.tab) + ' (' + r.tab.title + ')', '', { label: 'Undo', onClick: () => reopen() });
     });
@@ -214,6 +228,7 @@
   }
 
   function reopen(closedId) {
+    if (state.incognito) { UI.toast('Incognito does not remember closed tabs.', 'warn'); return; }
     act(() => {
       const r = TabManager.reopenClosedTab(state, closedId);
       if (!r.ok) { log(A.REOPEN_TAB, '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
@@ -315,6 +330,7 @@
   function toggleBookmark() {
     const e = BrowserEngine.getCurrentEntry(activeTab());
     if (!e) return;
+    if (state.incognito) { UI.toast('Bookmarks are turned off in Incognito.', 'warn'); return; }
     act(() => {
       const i = state.bookmarks.findIndex((b) => b.url === e.url);
       if (i >= 0) { state.bookmarks.splice(i, 1); log(A.BOOKMARK_REMOVE, e.title + ' (' + e.url + ')', 'Success', ''); UI.toast('Bookmark removed'); }
@@ -343,6 +359,7 @@
   }
 
   function exportData() {
+    if (state.incognito) { UI.toast('Incognito sessions cannot be exported.', 'warn'); return; }
     act(() => {
       const json = StorageManager.exportData(state);
       const blob = new Blob([json], { type: 'application/json' });
@@ -369,7 +386,7 @@
       if (!res.ok) { act(() => log(A.IMPORT, file.name, 'Failed', res.error)); UI.toast(res.error, 'error'); return; }
       const ok = await UI.confirmDialog('Replace the current session?', 'Import ' + res.summary + ' from "' + file.name + '". Your current tabs, history and logs will be replaced.', 'Import');
       if (!ok) return;
-      state = res.state;
+      state = normalState = res.state;
       view.addressDirty = false;
       act(() => log(A.IMPORT, file.name, 'Success', res.summary));
       UI.toast('Imported ' + res.summary, 'ok');
@@ -378,10 +395,11 @@
   }
 
   async function resetSimulation() {
+    if (state.incognito) { UI.toast('Switch to the normal window to reset the simulation.', 'warn'); return; }
     const ok = await UI.confirmDialog('Reset the simulation?', 'All tabs, browsing history, activity logs, bookmarks and statistics will be erased. Your theme is kept.', 'Reset everything');
     if (!ok) return;
     StorageManager.clearSaved();
-    state = StorageManager.createDefaultState();
+    state = normalState = StorageManager.createDefaultState();
     view.addressDirty = false;
     act(() => log(A.RESET, 'Everything', 'Success', 'Started a fresh session'));
     UI.toast('Simulation reset', 'ok');
@@ -429,6 +447,90 @@
     UI.renderStats(state);
     quietSave();
     UI.toast(r.failed ? r.label + ': ' + r.failed + ' check(s) failed' : 'All Checks Passed (' + r.passed + '/' + (r.total - r.skipped) + ')', r.failed ? 'error' : 'ok');
+  }
+
+  // ======================================================================
+  // Cookies
+  // ======================================================================
+
+  function deleteCookie(id) {
+    act(() => {
+      const c = CookieManager.deleteCookie(state, id);
+      if (!c) { log(A.COOKIE_DELETED, id, 'Failed', 'Cookie not found.'); return; }
+      log(A.COOKIE_DELETED, c.name + ' (' + c.domain + ')', 'Success', c.size + ' bytes freed');
+    });
+  }
+
+  function clearCookieDomain(domain) {
+    act(() => {
+      const n = CookieManager.clearDomain(state, domain);
+      log(A.COOKIES_CLEARED, domain, n ? 'Success' : 'Failed', n ? n + ' cookie(s) removed' : 'No cookies for that site.');
+      if (n) UI.toast('Cleared ' + n + ' cookie' + (n === 1 ? '' : 's') + ' for ' + domain, 'ok');
+    });
+  }
+
+  async function clearAllCookies() {
+    const t = CookieManager.totals(state);
+    if (!t.count) return;
+    const ok = await UI.confirmDialog('Clear all cookies?', 'This deletes ' + t.count + ' cookie(s) from ' + t.domains + ' site(s)' + (state.incognito ? ' in this Incognito window.' : '. Sites will set new ones the next time you visit them.'), 'Clear cookies');
+    if (!ok) return;
+    act(() => {
+      const n = CookieManager.clearAll(state);
+      log(A.COOKIES_CLEARED, 'All sites', 'Success', n + ' cookie(s) removed');
+    });
+  }
+
+  function setThirdParty(on) {
+    act(() => {
+      const removed = CookieManager.setBlockThirdParty(state, on);
+      log(A.COOKIE_SETTING, 'Third-party cookies ' + (on ? 'blocked' : 'allowed'), 'Success', removed ? removed + ' existing third-party cookie(s) removed' : '');
+      UI.toast(on ? 'Third-party cookies blocked' + (removed ? ' · removed ' + removed : '') : 'Third-party cookies allowed', 'ok');
+    });
+  }
+
+  // ======================================================================
+  // Incognito window
+  // ======================================================================
+
+  /** Open the Incognito window, or switch between the two windows when it is already open. */
+  function toggleIncognito() {
+    if (state.incognito) { switchToNormal(); return; }
+    closeMenus();
+    const fresh = !privateState;
+    if (fresh) {
+      ActionLogger.logAction(normalState, A.INCOGNITO_OPEN, 'Incognito window', 'Success', 'Private browsing started. Nothing from it will be saved.');
+      quietSave();
+      privateState = StorageManager.createIncognitoState();
+    } else {
+      ActionLogger.logAction(normalState, A.WINDOW_SWITCH, 'Incognito window', 'Success', '');
+      quietSave();
+    }
+    state = privateState;
+    view.addressDirty = false;
+    view.cookieOpen.clear();
+    act(() => log(fresh ? A.INCOGNITO_OPEN : A.WINDOW_SWITCH, fresh ? 'Private tab 1' : 'Incognito window', 'Success', fresh ? 'History, closed tabs and saving are switched off in this window.' : ''));
+    if (fresh) { UI.toast('Incognito window opened. Nothing you do here will be saved.', 'ok'); focusAddress(); }
+  }
+
+  function switchToNormal() {
+    if (!state.incognito) return;
+    state = normalState;
+    view.addressDirty = false;
+    view.cookieOpen.clear();
+    act(() => log(A.WINDOW_SWITCH, 'Normal window', 'Success', 'Incognito window is still open in the background (' + privateState.tabs.length + ' tab(s)).'));
+  }
+
+  function closeIncognito() {
+    if (!privateState) return;
+    const tabs = privateState.tabs.length;
+    const cookies = privateState.cookies.length;
+    privateState = null;
+    SiteRenderer.forgetPrivate();
+    state = normalState;
+    view.addressDirty = false;
+    view.cookieOpen.clear();
+    act(() => log(A.INCOGNITO_CLOSE, 'Incognito window', 'Success', tabs + ' private tab(s) and ' + cookies + ' cookie(s) deleted. No history was kept.'));
+    UI.toast('Incognito closed: ' + tabs + ' tab(s) and ' + cookies + ' cookie(s) deleted', 'ok');
   }
 
   // ======================================================================
@@ -530,6 +632,15 @@
     $('sidebar-close').addEventListener('click', () => toggleSidebar(false));
     $('system-status').addEventListener('click', () => openPanel('health'));
     $('theme-toggle').addEventListener('click', toggleTheme);
+    $('incognito-btn').addEventListener('click', toggleIncognito);
+    $('cookie-btn').addEventListener('click', () => {
+      const host = $('cookie-btn').dataset.host;
+      if (host) view.cookieOpen.add(host);
+      openPanel('cookies');
+      UI.renderCookies(state, view);
+    });
+    $('cookie-search').addEventListener('input', (e) => { view.cookieQuery = e.target.value; UI.renderCookies(state, view); });
+    $('block-third-party').addEventListener('change', (e) => setThirdParty(e.target.checked));
 
     // Tab strip
     const strip = $('tab-strip');
@@ -613,6 +724,29 @@
       if (reopenEl) { closeMenus(); reopen(reopenEl.dataset.reopen); return; }
       const sw = t.closest('[data-switch-tab]');
       if (sw) { closeMenus(); switchTab(sw.dataset.switchTab); return; }
+      const win = t.closest('[data-window]');
+      if (win) { if (win.dataset.window === 'normal') switchToNormal(); else closeIncognito(); return; }
+      const cdel = t.closest('[data-cookie-delete]');
+      if (cdel) { e.stopPropagation(); deleteCookie(cdel.dataset.cookieDelete); return; }
+      const cdom = t.closest('[data-cookie-clear-domain]');
+      if (cdom) { e.stopPropagation(); clearCookieDomain(cdom.dataset.cookieClearDomain); return; }
+      const ccmd = t.closest('[data-cookie-cmd]');
+      if (ccmd) { clearAllCookies(); return; }
+      const ctog = t.closest('[data-cookie-toggle]');
+      if (ctog) {
+        const d = ctog.dataset.cookieToggle;
+        if (view.cookieOpen.has(d)) view.cookieOpen.delete(d); else view.cookieOpen.add(d);
+        UI.renderCookies(state, view);
+        return;
+      }
+      if (t.closest('#page')) {
+        const handled = SiteRenderer.handleClick(e);
+        if (handled) {
+          if (typeof handled === 'string') UI.toast(handled, 'ok');
+          if (handled.rerender) { view.reloadToken++; UI.updateCurrentPage(state, view); if (handled.message) UI.toast(handled.message, 'ok'); }
+          return;
+        }
+      }
       const st = t.closest('[data-stack-index]');
       if (st) { jump(Number(st.dataset.stackIndex)); return; }
       const v = t.closest('[data-visit]');
@@ -631,12 +765,14 @@
     document.addEventListener('submit', (e) => {
       const f = e.target;
       if (f.matches('[data-ntp-form]')) { e.preventDefault(); visit(f.q.value, 'address'); }
-      if (f.matches('[data-site-search]')) {
+      if (f.matches('[data-search-url]')) {
         e.preventDefault();
         const q = f.q.value.trim();
-        if (!q) { UI.toast('Type something to search for.', 'warn'); return; }
-        visit('https://google.com/search?q=' + encodeURIComponent(q), 'link');
+        if (!q) { UI.toast('Type something to search for.', 'warn'); f.q.focus(); return; }
+        visit(f.dataset.searchUrl.replace('{q}', encodeURIComponent(q)), 'link');
+        return;
       }
+      if (SiteRenderer.handleSubmit(e)) return;
     });
 
     $('settings-btn').addEventListener('click', () => toggleMenu('settings-btn', 'settings-menu'));
@@ -683,7 +819,9 @@
   function runCommand(cmd) {
     switch (cmd) {
       case 'export': return exportData();
-      case 'import': return $('import-file').click();
+      case 'import': return state.incognito ? UI.toast('Import is not available in Incognito.', 'warn') : $('import-file').click();
+      case 'incognito': return toggleIncognito();
+      case 'cookies': return openPanel('cookies');
       case 'toggle-sidebar': return toggleSidebar();
       case 'shortcuts': return showShortcuts();
       case 'fault-index': return injectFault('index');
@@ -726,6 +864,7 @@
     // Ctrl/Cmd shortcuts (work even while typing: they never insert text).
     if (mod && !e.altKey) {
       if (e.shiftKey && key === 't') return run(() => reopen());
+      if (e.shiftKey && key === 'n') return run(toggleIncognito);
       if (!e.shiftKey && key === 't') return run(newTab);
       if (!e.shiftKey && key === 'w') return run(() => closeTab(state.activeTabId));
       if (!e.shiftKey && key === 'l') return run(focusAddress);
@@ -741,6 +880,7 @@
       if (typing) return;
       if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) return run(() => cycle(e.key === 'ArrowRight' ? 1 : -1));
       if (e.shiftKey && code === 'KeyT') return run(() => reopen());
+      if (e.shiftKey && code === 'KeyN') return run(toggleIncognito);
       if (e.shiftKey && code === 'KeyC') { e.preventDefault(); toggleMenu('closed-tabs-btn', 'closed-tabs-menu'); return; }
       if (e.shiftKey) return;
       if (e.key === 'ArrowLeft') return run(back);
@@ -767,9 +907,10 @@
     UI.init();
     UI.renderTheme(theme);
     const loaded = StorageManager.loadState();
-    state = loaded.state;
+    state = normalState = loaded.state;
     // On small screens the dashboard is an overlay, so start with it closed.
     if (window.matchMedia('(max-width: 900px)').matches) state.settings.sidebarOpen = false;
+    // Saved panel may be cookies etc.; private windows never carry over (they only exist in memory).
     if (loaded.status === 'restored') {
       ActionLogger.logAction(state, A.RESTORE, state.tabs.length + ' tab(s)', 'Success', 'Previous session restored from LocalStorage', { countAsAction: false });
     } else if (loaded.status === 'recovered') {
@@ -783,7 +924,7 @@
     bindEvents();
     commit();
     // Expose for debugging / demos in the console.
-    window.BrowserApp = { get state() { return state; }, get lastReport() { return lastReport; }, visit, back, forward, newTab, closeTab, switchTab, duplicate, reopen };
+    window.BrowserApp = { get state() { return state; }, get lastReport() { return lastReport; }, get incognito() { return !!state.incognito; }, toggleIncognito, closeIncognito, visit, back, forward, newTab, closeTab, switchTab, duplicate, reopen };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

@@ -22,8 +22,11 @@
     return prefix + state.counters[key];
   }
 
+  /** Incognito sessions use their own id prefixes so their data is recognisable (and provably never persisted). */
+  function entryPrefix(state) { return state.incognito ? 'pe' : 'e'; }
+
   function createEntry(state, url, title, now) {
-    return { id: nextId(state, 'entry', 'e'), url, title, visitedAt: now || Date.now() };
+    return { id: nextId(state, 'entry', entryPrefix(state)), url, title, visitedAt: now || Date.now() };
   }
 
   /**
@@ -44,6 +47,7 @@
   }
 
   function recordVisit(state, tab, entry) {
+    if (state.incognito) return; // Incognito: nothing goes into browsing history.
     state.globalHistory.unshift({
       id: nextId(state, 'record', 'h'),
       entryId: entry.id,
@@ -131,7 +135,7 @@
   }
 
   const HistoryManager = {
-    LIMITS, nextId, createEntry, addHistoryEntry, recordVisit, clearHistory,
+    LIMITS, nextId, entryPrefix, createEntry, addHistoryEntry, recordVisit, clearHistory,
     removeHistoryEntry, searchHistory, groupByDay, recentUnique
   };
 

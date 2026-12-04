@@ -15,6 +15,8 @@ const TabManager = js('tabManager.js');
 const BrowserEngine = js('browserEngine.js');
 const ConsistencyChecker = js('consistencyChecker.js');
 const StorageManager = js('storageManager.js');
+const CookieManager = js('cookieManager.js');
+const SiteContent = js('siteContent.js');
 
 let passed = 0;
 let failed = 0;
@@ -332,6 +334,111 @@ test('Action logger records results and filters', () => {
   eq(ActionLogger.getRecentActions(s, { result: 'Failed' }).length, 1);
   eq(ActionLogger.getRecentActions(s, { query: 'google' }).length, 1);
   eq(ActionLogger.clearLogs(s), 2); eq(s.logs.length, 0);
+});
+
+console.log('\nCookies & Incognito');
+
+test('Visiting sites sets cookies; counts, sizes, delete and clear work', () => {
+  const s = fresh();
+  const r = visit(s, 'YouTube');
+  assert(r.cookies.created >= 4, 'youtube set its cookies');
+  const yt = CookieManager.cookiesForHost(s, 'youtube.com');
+  assert(yt.some((c) => c.thirdParty && c.domain === 'doubleclick.net'), 'third-party tracker cookie recorded');
+  visit(s, 'Google'); visit(s, 'YouTube');
+  eq(s.cookies.filter((c) => c.domain === 'youtube.com').length, 4, 'revisit does not duplicate cookies');
+  const t = CookieManager.totals(s);
+  eq(t.count, s.cookies.length); eq(t.size, s.cookies.reduce((a, c) => a + c.size, 0));
+  assert(s.cookies.every((c) => c.size === c.name.length + c.value.length), 'sizes are name+value bytes');
+  const groups = CookieManager.groupByDomain(s);
+  assert(groups.length === t.domains && groups[0].cookies.length >= groups[groups.length - 1].cookies.length, 'grouped by site, biggest first');
+  const one = s.cookies[0];
+  assert(CookieManager.deleteCookie(s, one.id) && !s.cookies.includes(one)); healthy(s);
+  assert(CookieManager.clearDomain(s, 'google.com') > 0 && !s.cookies.some((c) => c.domain === 'google.com')); healthy(s);
+  assert(CookieManager.clearAll(s) > 0 && s.cookies.length === 0); healthy(s);
+});
+
+test('Blocking third-party cookies removes and prevents them', () => {
+  const s = fresh(); visit(s, 'Amazon');
+  assert(s.cookies.some((c) => c.thirdParty));
+  const removed = CookieManager.setBlockThirdParty(s, true); healthy(s);
+  assert(removed > 0 && !s.cookies.some((c) => c.thirdParty), 'existing third-party cookies removed');
+  const r = visit(s, 'Facebook');
+  assert(r.cookies.blocked > 0 && !s.cookies.some((c) => c.thirdParty), 'new ones blocked');
+  s.cookies.push({ id: 'k999', domain: 'tracker.test', name: 'x', value: 'y', size: 2, firstSeen: 1, lastAccessed: 1, expiresAt: null, thirdParty: true, setBy: 'facebook.com' });
+  const rep = ConsistencyChecker.runAllChecks(s, ui(s));
+  assert(rep.results.find((x) => x.id === 'cookies').status === 'failed', 'checker catches a blocked cookie sneaking in');
+});
+
+test('Cookies survive a reload (normal window)', () => {
+  const s = fresh(); const store = memStore(); visit(s, 'GitHub');
+  StorageManager.saveState(s, store);
+  const r = StorageManager.loadState(store).state;
+  eq(r.cookies.map((c) => c.domain + c.name), s.cookies.map((c) => c.domain + c.name)); healthy(r);
+});
+
+test('Incognito: no history, no closed tabs, separate cookies, never saved', () => {
+  const normal = fresh(); const store = memStore();
+  visit(normal, 'Wikipedia');
+  StorageManager.saveState(normal, store);
+  const savedBefore = store.getItem(StorageManager.KEYS.STATE);
+  const p = StorageManager.createIncognitoState();
+  assert(p.incognito && p.settings.blockThirdPartyCookies, 'private + blocks third-party by default');
+  eq(p.cookies.length, 0, 'starts with an empty cookie jar');
+  const check = (st) => { const r = ConsistencyChecker.runAllChecks(st, ui(st), { persistedRaw: store.getItem(StorageManager.KEYS.STATE) }); if (r.failed) throw new Error(r.issues.join(' | ')); };
+  const t1 = TabManager.getActiveTab(p);
+  assert(/^incognito-/.test(t1.id) && TabManager.tabLabel(t1) === 'Private tab 1', 'private tab ids/labels');
+  BrowserEngine.visitPage(p, 'YouTube'); BrowserEngine.visitPage(p, 'Netflix'); check(p);
+  eq(p.globalHistory.length, 0, 'no browsing history');
+  assert(p.cookies.length > 0 && p.cookies.every((c) => /^pk/.test(c.id) && !c.thirdParty), 'private first-party cookies only');
+  BrowserEngine.goBack(p); check(p);
+  eq(TabManager.getActiveTab(p).history.length, 2, 'back/forward still works inside incognito');
+  const t2 = TabManager.createTab(p); BrowserEngine.visitPage(p, 'Reddit');
+  TabManager.closeTab(p, t2.id); check(p);
+  eq(p.closedTabs.length, 0, 'closed incognito tabs are not remembered');
+  const save = StorageManager.saveState(p, store);
+  assert(!save.ok && save.private, 'saving incognito is refused');
+  eq(store.getItem(StorageManager.KEYS.STATE), savedBefore, 'LocalStorage untouched');
+  eq(StorageManager.exportData(p), null, 'cannot export incognito');
+  assert(!StorageManager.sanitizeState(JSON.parse(JSON.stringify(p))).ok, 'an incognito state can never be loaded or imported');
+  eq(normal.globalHistory.map((r) => r.url), ['https://wikipedia.org'], 'normal window unaffected');
+  assert(!normal.cookies.some((c) => c.domain === 'netflix.com'), 'no cookie leak into normal window');
+  check(normal);
+});
+
+test('Privacy check catches leaks', () => {
+  const p = StorageManager.createIncognitoState(); BrowserEngine.visitPage(p, 'YouTube');
+  p.globalHistory.push({ id: 'h1', entryId: 'pe1', url: 'https://youtube.com', title: 'YouTube', tabId: p.activeTabId, visitedAt: Date.now() });
+  let r = ConsistencyChecker.runAllChecks(p, ui(p));
+  assert(r.results.find((x) => x.id === 'privacy').status === 'failed' && r.status === 'failed', 'history in incognito detected');
+  ConsistencyChecker.repairState(p); healthy(p);
+  const n = fresh(); visit(n, 'Google');
+  r = ConsistencyChecker.runAllChecks(n, ui(n), { persistedRaw: '{"tabs":[{"id":"incognito-3"}]}' });
+  assert(r.results.find((x) => x.id === 'privacy').status === 'failed', 'incognito data in storage detected');
+});
+
+console.log('\nWorking websites & search');
+
+test('Search works for any query and ignores filler words', () => {
+  const cookies = SiteContent.search('cookies privacy');
+  assert(cookies.length > 0 && /cookie/i.test(cookies[0].title), 'cookie results ranked first');
+  assert(SiteContent.search('lofi').some((x) => /Lo-fi/.test(x.title)), '"lofi" finds "Lo-fi"');
+  assert(SiteContent.search('best pizza in jaipur').length === 0, 'filler words alone do not match everything');
+  const r = BrowserEngine.visitPage(fresh(), 'best pizza in jaipur');
+  assert(r.ok && r.isSearch && r.entry.url === 'https://google.com/search?q=best%20pizza%20in%20jaipur', 'free text becomes a Google search');
+});
+
+test('Pages inside sites get real titles and real history entries', () => {
+  const s = fresh();
+  visit(s, 'https://youtube.com/watch?v=lofi-coding');
+  visit(s, 'https://spotify.com/playlist/focus-flow');
+  visit(s, 'https://amazon.com/s?k=laptop');
+  visit(s, 'https://wikipedia.org/wiki/Special:Search?search=http%20cookie');
+  const t = TabManager.getActiveTab(s);
+  eq(t.history.map((e) => e.title), ['Lo-fi Beats to Code To (3 Hour Mix) - YouTube', 'Focus Flow | Spotify', 'Amazon.com : laptop', 'HTTP cookie - Wikipedia'], 'titles');
+  BrowserEngine.goBack(s); BrowserEngine.goBack(s);
+  visit(s, 'https://netflix.com/title/the-last-tab');
+  eq(t.history.length, 3, 'forward pages dropped after visiting from inside a site');
+  healthy(s);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

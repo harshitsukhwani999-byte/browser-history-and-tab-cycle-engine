@@ -16,7 +16,7 @@
       } catch (e) { /* storage unavailable */ }
     })();
   </script>
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=5">
 </head>
 <body>
   <div class="app" id="app">
@@ -38,6 +38,10 @@
           <span id="system-status-text">Checking…</span>
           <span id="system-status-count" class="count"></span>
         </button>
+        <button id="incognito-btn" class="incognito-btn" type="button" title="Open an Incognito window (Alt+Shift+N)">
+          <span id="incognito-btn-icon" aria-hidden="true"></span>
+          <span id="incognito-btn-text">Incognito</span>
+        </button>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle light / dark theme"></button>
         <div class="menu-wrap">
           <button id="settings-btn" class="icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Settings" title="Settings"></button>
@@ -45,6 +49,10 @@
             <div class="menu-label">Data</div>
             <button type="button" role="menuitem" data-cmd="export">Export data (JSON)</button>
             <button type="button" role="menuitem" data-cmd="import">Import data…</button>
+            <div class="menu-sep"></div>
+            <div class="menu-label">Windows</div>
+            <button type="button" role="menuitem" data-cmd="incognito">New Incognito window</button>
+            <button type="button" role="menuitem" data-cmd="cookies">Cookies &amp; site data</button>
             <div class="menu-sep"></div>
             <div class="menu-label">View</div>
             <button type="button" role="menuitem" data-cmd="toggle-sidebar">Show / hide dashboard</button>
@@ -63,6 +71,14 @@
         <input type="file" id="import-file" accept="application/json,.json" hidden>
       </div>
     </header>
+
+    <!-- Incognito banner (only in the private window) -->
+    <div id="incognito-banner" class="incognito-banner" hidden>
+      <span id="incognito-banner-icon" class="ib-icon" aria-hidden="true"></span>
+      <div class="ib-text"><b>You're in Incognito.</b> Pages you visit here are not saved to history, closed tabs are not remembered, and cookies are deleted when you close this window. Nothing is written to LocalStorage.</div>
+      <button type="button" class="btn small" data-window="normal">Back to normal window</button>
+      <button type="button" class="btn small danger-solid" data-window="close-private">Close Incognito</button>
+    </div>
 
     <!-- 2. Tab bar -->
     <nav class="tabbar" aria-label="Tabs">
@@ -111,6 +127,7 @@
         <span id="address-icon" class="address-icon" aria-hidden="true"></span>
         <input id="address-input" type="text" list="address-suggestions" spellcheck="false" placeholder="Search or enter a website name or URL" aria-label="Address bar">
         <datalist id="address-suggestions"></datalist>
+        <button id="cookie-btn" class="cookie-btn" type="button" aria-label="Cookies for this site" title="Cookies used by this site"></button>
         <button id="bookmark-btn" class="icon-btn small" type="button" aria-label="Bookmark this page" title="Bookmark this page"></button>
       </form>
       <button id="visit-btn" class="btn primary" type="submit" form="address-form">Visit</button>
@@ -139,6 +156,7 @@
           <button type="button" role="tab" data-panel="health">Health</button>
           <button type="button" role="tab" data-panel="tabs">Tabs</button>
           <button type="button" role="tab" data-panel="closed">Closed <span id="closed-panel-badge" class="badge"></span></button>
+          <button type="button" role="tab" data-panel="cookies">Cookies <span id="cookies-panel-badge" class="badge"></span></button>
           <button type="button" class="icon-btn small sidebar-close" id="sidebar-close" aria-label="Close dashboard"></button>
         </div>
 
@@ -211,6 +229,18 @@
           <div id="closed-panel-list" class="closed-list"></div>
         </section>
 
+        <section class="panel" data-panel="cookies" hidden>
+          <div class="panel-head">
+            <h2 id="cookies-title">Cookies</h2>
+            <button class="btn ghost danger small" type="button" data-cookie-cmd="clear-all">Clear all</button>
+          </div>
+          <div id="cookie-totals" class="cookie-totals"></div>
+          <label class="switch-row"><input type="checkbox" id="block-third-party"> <span>Block third-party cookies (trackers and ad networks)</span></label>
+          <input id="cookie-search" class="input" type="search" placeholder="Search by site or cookie name" aria-label="Search cookies" autocomplete="off">
+          <div id="cookie-list" class="cookie-list"></div>
+          <p class="hint">Cookies are simulated: each site sets its own (first-party) cookies when you visit it, and embedded trackers can set third-party cookies. Incognito keeps a separate cookie jar that is deleted when the window closes.</p>
+        </section>
+
         <section class="panel" data-panel="tabs" hidden>
           <div class="panel-head"><h2>Tabs</h2></div>
           <input id="tabs-panel-search" class="input" type="search" placeholder="Search open tabs" aria-label="Search open tabs">
@@ -243,6 +273,7 @@
         <tr><td>New tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>T</kbd> · <kbd>Alt</kbd> + <kbd>T</kbd></td></tr>
         <tr><td>Close tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>W</kbd> · <kbd>Alt</kbd> + <kbd>W</kbd></td></tr>
         <tr><td>Reopen closed tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> · <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></td></tr>
+        <tr><td>New Incognito window / switch to it</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd> · <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>N</kbd></td></tr>
         <tr><td>Show recently closed tabs</td><td><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd></td></tr>
         <tr><td>Focus address bar</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>L</kbd> · <kbd>Alt</kbd> + <kbd>L</kbd> · <kbd>F6</kbd></td></tr>
         <tr><td>Open history</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>H</kbd> · <kbd>Alt</kbd> + <kbd>H</kbd></td></tr>
@@ -269,14 +300,17 @@
     </form>
   </dialog>
 
-  <script src="js/siteRegistry.js"></script>
-  <script src="js/historyManager.js"></script>
-  <script src="js/actionLogger.js"></script>
-  <script src="js/tabManager.js"></script>
-  <script src="js/browserEngine.js"></script>
-  <script src="js/consistencyChecker.js"></script>
-  <script src="js/storageManager.js"></script>
-  <script src="js/uiManager.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/siteRegistry.js?v=5"></script>
+  <script src="js/siteContent.js?v=5"></script>
+  <script src="js/historyManager.js?v=5"></script>
+  <script src="js/actionLogger.js?v=5"></script>
+  <script src="js/tabManager.js?v=5"></script>
+  <script src="js/cookieManager.js?v=5"></script>
+  <script src="js/browserEngine.js?v=5"></script>
+  <script src="js/consistencyChecker.js?v=5"></script>
+  <script src="js/storageManager.js?v=5"></script>
+  <script src="js/uiManager.js?v=5"></script>
+  <script src="js/siteRenderer.js?v=5"></script>
+  <script src="js/app.js?v=5"></script>
 </body>
 </html>

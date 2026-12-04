@@ -18,23 +18,19 @@
   const APP_ID = 'browser-history-tab-cycle-engine';
   const STAT_KEYS = ['pagesVisited', 'tabsCreated', 'backOps', 'forwardOps', 'actions', 'checksRun', 'refreshes'];
 
-  function createDefaultState(now) {
-    const state = {
-      schemaVersion: SCHEMA_VERSION,
-      tabs: [],
-      activeTabId: null,
-      closedTabs: [],
-      globalHistory: [],
-      logs: [],
-      bookmarks: [],
-      stats: { pagesVisited: 0, tabsCreated: 0, backOps: 0, forwardOps: 0, actions: 0, checksRun: 0, refreshes: 0 },
-      settings: { sidebarOpen: true, sidebarPanel: 'history' },
-      counters: { tab: 0, entry: 0, record: 0, log: 0, closed: 0 },
-      lastNavigation: null
-    };
+  function createDefaultState(now, opts) {
+    const incognito = !!(opts && opts.incognito);
+    const state = createBlank();
+    if (incognito) {
+      state.incognito = true;                        // never saved, never exported
+      state.settings.blockThirdPartyCookies = true;  // like real browsers do in private mode
+    }
     TabManager.createTab(state, { now });
     return state;
   }
+
+  /** A private (Incognito) session: lives only in memory and is thrown away when closed. */
+  function createIncognitoState(now) { return createDefaultState(now, { incognito: true }); }
 
   // ---------- storage access (never throws) ----------
 
@@ -118,6 +114,7 @@
     const strict = !!(opts && opts.strict);
     const errors = [];
     if (!isObj(raw)) return { ok: false, errors: ['Data is not an object.'] };
+    if (raw.incognito === true) return { ok: false, errors: ['Incognito sessions are private and can never be stored or imported.'] };
     if (raw.schemaVersion !== SCHEMA_VERSION) {
       errors.push('Unsupported schema version (' + String(raw.schemaVersion) + ').');
       if (strict) return { ok: false, errors };
@@ -129,6 +126,7 @@
     raw.tabs.forEach((t, i) => {
       const tab = cleanTab(t, errors, strict, 'tabs[' + i + ']');
       if (!tab) return;
+      if (TabManager.isPrivateId(tab.id)) { errors.push('tabs[' + i + '] is an Incognito tab and was discarded.'); return; }
       if (ids.has(tab.id)) { errors.push('Duplicate tab id "' + tab.id + '".'); return; }
       ids.add(tab.id);
       state.tabs.push(tab);
@@ -166,6 +164,21 @@
       else errors.push('bookmarks[' + i + '] is invalid.');
     });
 
+    const cookieKeys = new Set();
+    list('cookies').forEach((c, i) => {
+      const valid = isObj(c) && isStr(c.id) && isStr(c.domain) && isStr(c.name) && isStr(c.value) && isNum(c.lastAccessed) && (c.expiresAt === null || isNum(c.expiresAt));
+      if (!valid) { errors.push('cookies[' + i + '] is invalid.'); return; }
+      const key = c.domain + '|' + c.name;
+      if (cookieKeys.has(key)) { errors.push('Duplicate cookie ' + key + '.'); return; }
+      cookieKeys.add(key);
+      state.cookies.push({
+        id: c.id, domain: c.domain, name: c.name, value: c.value, size: c.name.length + c.value.length,
+        firstSeen: isNum(c.firstSeen) ? c.firstSeen : c.lastAccessed, lastAccessed: c.lastAccessed, expiresAt: c.expiresAt,
+        thirdParty: c.thirdParty === true, setBy: isStr(c.setBy) ? c.setBy : c.domain
+      });
+    });
+    state.cookies = state.cookies.filter((c) => c.expiresAt === null || c.expiresAt > Date.now());
+
     const stats = isObj(raw.stats) ? raw.stats : {};
     STAT_KEYS.forEach((k) => {
       const v = stats[k];
@@ -177,7 +190,8 @@
 
     if (isObj(raw.settings)) {
       state.settings.sidebarOpen = raw.settings.sidebarOpen !== false;
-      if (['history', 'activity', 'stats', 'health', 'tabs', 'closed'].includes(raw.settings.sidebarPanel)) state.settings.sidebarPanel = raw.settings.sidebarPanel;
+      state.settings.blockThirdPartyCookies = raw.settings.blockThirdPartyCookies === true;
+      if (['history', 'activity', 'stats', 'health', 'tabs', 'closed', 'cookies'].includes(raw.settings.sidebarPanel)) state.settings.sidebarPanel = raw.settings.sidebarPanel;
     }
 
     if (isObj(raw.lastNavigation) && isStr(raw.lastNavigation.tabId)) state.lastNavigation = JSON.parse(JSON.stringify(raw.lastNavigation));
@@ -189,7 +203,8 @@
       entry: maxSuffix(allTabs.reduce((a, t) => a.concat(t.history.map((e) => e.id)), []).concat(state.globalHistory.map((r) => r.entryId))),
       record: maxSuffix(state.globalHistory.map((r) => r.id)),
       log: maxSuffix(state.logs.map((l) => l.id)),
-      closed: maxSuffix(state.closedTabs.map((c) => c.closedId))
+      closed: maxSuffix(state.closedTabs.map((c) => c.closedId)),
+      cookie: maxSuffix(state.cookies.map((c) => c.id))
     };
     if (isObj(raw.counters)) Object.keys(state.counters).forEach((k) => { if (Number.isInteger(raw.counters[k])) state.counters[k] = Math.max(state.counters[k], raw.counters[k]); });
 
@@ -203,10 +218,10 @@
 
   function createBlank() {
     return {
-      schemaVersion: SCHEMA_VERSION, tabs: [], activeTabId: null, closedTabs: [], globalHistory: [], logs: [], bookmarks: [],
+      schemaVersion: SCHEMA_VERSION, tabs: [], activeTabId: null, closedTabs: [], globalHistory: [], logs: [], bookmarks: [], cookies: [],
       stats: { pagesVisited: 0, tabsCreated: 0, backOps: 0, forwardOps: 0, actions: 0, checksRun: 0, refreshes: 0 },
-      settings: { sidebarOpen: true, sidebarPanel: 'history' },
-      counters: { tab: 0, entry: 0, record: 0, log: 0, closed: 0 },
+      settings: { sidebarOpen: true, sidebarPanel: 'history', blockThirdPartyCookies: false },
+      counters: { tab: 0, entry: 0, record: 0, log: 0, closed: 0, cookie: 0 },
       lastNavigation: null
     };
   }
@@ -214,6 +229,7 @@
   // ---------- save / load ----------
 
   function saveState(state, customStore) {
+    if (state && state.incognito) return { ok: false, private: true, error: 'Incognito sessions are never saved.' };
     const s = store(customStore);
     try {
       s.setItem(KEYS.STATE, JSON.stringify(state));
@@ -252,6 +268,11 @@
     return { state: res.state, status: errors.length ? 'recovered' : 'restored', errors };
   }
 
+  /** The raw text currently in LocalStorage (used by the privacy check). */
+  function readRaw(customStore) {
+    try { return store(customStore).getItem(KEYS.STATE); } catch (e) { return null; }
+  }
+
   function clearSaved(customStore) {
     try { store(customStore).removeItem(KEYS.STATE); return true; } catch (e) { return false; }
   }
@@ -259,6 +280,7 @@
   // ---------- export / import ----------
 
   function exportData(state) {
+    if (state && state.incognito) return null; // private sessions can't be exported
     return JSON.stringify({ app: APP_ID, schemaVersion: SCHEMA_VERSION, exportedAt: new Date().toISOString(), data: state }, null, 2);
   }
 
@@ -296,7 +318,7 @@
   }
 
   const StorageManager = {
-    KEYS, SCHEMA_VERSION, APP_ID, createDefaultState, sanitizeState, saveState, loadState, clearSaved,
+    KEYS, SCHEMA_VERSION, APP_ID, createDefaultState, createIncognitoState, sanitizeState, saveState, loadState, readRaw, clearSaved,
     exportData, importData, loadTheme, saveTheme, isPersistent
   };
 

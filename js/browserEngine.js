@@ -14,6 +14,7 @@
   const SiteRegistry = root.SiteRegistry || require('./siteRegistry.js');
   const HistoryManager = root.HistoryManager || require('./historyManager.js');
   const TabManager = root.TabManager || require('./tabManager.js');
+  const CookieManager = root.CookieManager || require('./cookieManager.js');
 
   function getCurrentEntry(tab) {
     if (!tab || !Array.isArray(tab.history)) return null;
@@ -53,7 +54,8 @@
     state.stats.pagesVisited += 1;
     receipt.entryId = entry.id;
     state.lastNavigation = receipt;
-    return { ok: true, tab, entry, isSearch: norm.isSearch, removedForward: res.removed, trimmed: res.trimmed };
+    const cookies = CookieManager.setCookiesForVisit(state, entry.url, o.now);
+    return { ok: true, tab, entry, isSearch: norm.isSearch, removedForward: res.removed, trimmed: res.trimmed, cookies };
   }
 
   function step(state, delta) {
