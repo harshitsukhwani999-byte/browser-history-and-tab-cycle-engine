@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="A browser simulation that demonstrates back/forward history stacks, multi-tab management and automatic consistency validation.">
+  <title>Browser History &amp; Tab Cycle Engine</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a73e8'/%3E%3Cpath d='M8 11h16M8 16h11M8 21h7' stroke='white' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <script>
+    // Apply the saved theme before first paint to avoid a flash.
+    (function () {
+      try {
+        var t = localStorage.getItem('bhtce:theme');
+        if (t !== 'dark' && t !== 'light') t = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', t);
+      } catch (e) { /* storage unavailable */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="app" id="app">
+
+    <!-- 1. Top header -->
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="8"/><path d="M8 11h16M8 16h11M8 21h7"/></svg>
+        </span>
+        <div class="brand-text">
+          <h1>Browser History &amp; Tab Cycle Engine</h1>
+          <p>Navigation stacks · tab management · live validation</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="system-status" class="status-pill" type="button" title="Open the consistency checker">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="system-status-text">Checking…</span>
+          <span id="system-status-count" class="count"></span>
+        </button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle dark mode" title="Toggle light / dark theme"></button>
+        <div class="menu-wrap">
+          <button id="settings-btn" class="icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Settings" title="Settings"></button>
+          <div id="settings-menu" class="menu" role="menu" hidden>
+            <div class="menu-label">Data</div>
+            <button type="button" role="menuitem" data-cmd="export">Export data (JSON)</button>
+            <button type="button" role="menuitem" data-cmd="import">Import data…</button>
+            <div class="menu-sep"></div>
+            <div class="menu-label">View</div>
+            <button type="button" role="menuitem" data-cmd="toggle-sidebar">Show / hide dashboard</button>
+            <button type="button" role="menuitem" data-cmd="shortcuts">Keyboard shortcuts</button>
+            <div class="menu-sep"></div>
+            <div class="menu-label">Checker demo (break the engine on purpose)</div>
+            <button type="button" role="menuitem" data-cmd="fault-index">Corrupt: index out of bounds</button>
+            <button type="button" role="menuitem" data-cmd="fault-active">Corrupt: dangling active tab</button>
+            <button type="button" role="menuitem" data-cmd="fault-shared">Corrupt: two tabs share history</button>
+            <button type="button" role="menuitem" data-cmd="fault-ui">Corrupt: desync displayed URL</button>
+            <button type="button" role="menuitem" data-cmd="repair">Repair state</button>
+            <div class="menu-sep"></div>
+            <button type="button" role="menuitem" data-cmd="reset" class="danger">Reset simulation…</button>
+          </div>
+        </div>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+    </header>
+
+    <!-- 2. Tab bar -->
+    <nav class="tabbar" aria-label="Tabs">
+      <div id="tab-strip" class="tab-strip" role="tablist" aria-label="Open tabs"></div>
+      <button id="new-tab-btn" class="icon-btn tab-new" type="button" aria-label="New tab" title="New tab (Ctrl/Cmd+T or Alt+T)"></button>
+      <div class="tabbar-spacer"></div>
+      <div class="menu-wrap">
+        <button id="tab-search-btn" class="icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Search tabs" title="Search open tabs and recently closed"></button>
+        <div id="tab-search-menu" class="menu menu-wide menu-right" hidden>
+          <input id="tab-search-input" class="input" type="search" placeholder="Search open tabs…" aria-label="Search open tabs" autocomplete="off">
+          <div class="menu-label">Open tabs</div>
+          <div id="tab-search-results" class="menu-list"></div>
+          <div class="menu-label">Recently closed</div>
+          <div id="tab-search-closed" class="menu-list"></div>
+        </div>
+      </div>
+    </nav>
+
+    <!-- 3. Navigation toolbar -->
+    <div class="toolbar">
+      <button id="back-btn" class="icon-btn" type="button" aria-label="Back" title="Back (Alt+←) · right-click for history"></button>
+      <button id="forward-btn" class="icon-btn" type="button" aria-label="Forward" title="Forward (Alt+→) · right-click for history"></button>
+      <button id="refresh-btn" class="icon-btn" type="button" aria-label="Refresh" title="Refresh this page"></button>
+      <form id="address-form" class="address-bar" autocomplete="off">
+        <span id="address-icon" class="address-icon" aria-hidden="true"></span>
+        <input id="address-input" type="text" list="address-suggestions" spellcheck="false" placeholder="Search or enter a website name or URL" aria-label="Address bar">
+        <datalist id="address-suggestions"></datalist>
+        <button id="bookmark-btn" class="icon-btn small" type="button" aria-label="Bookmark this page" title="Bookmark this page"></button>
+      </form>
+      <button id="visit-btn" class="btn primary" type="submit" form="address-form">Visit</button>
+      <button id="history-btn" class="icon-btn" type="button" aria-label="History" title="History (Ctrl/Cmd+H or Alt+H)"></button>
+      <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="Toggle dashboard" title="Show / hide dashboard"></button>
+    </div>
+
+    <div id="bookmarks-bar" class="bookmarks-bar" hidden></div>
+
+    <!-- Live view of the active tab's history stack -->
+    <div id="stack-strip" class="stack-strip" aria-label="Active tab history stack"></div>
+
+    <div class="workspace">
+      <!-- 4. Main browser area -->
+      <main id="viewport" class="viewport">
+        <div id="page-info" class="page-info"></div>
+        <div id="page" class="page" aria-live="polite"></div>
+      </main>
+
+      <!-- 5. Sidebar / dashboard -->
+      <aside id="sidebar" class="sidebar" aria-label="Dashboard">
+        <div class="sidebar-tabs" role="tablist">
+          <button type="button" role="tab" data-panel="history">History</button>
+          <button type="button" role="tab" data-panel="activity">Activity</button>
+          <button type="button" role="tab" data-panel="stats">Stats</button>
+          <button type="button" role="tab" data-panel="health">Health</button>
+          <button type="button" role="tab" data-panel="tabs">Tabs</button>
+          <button type="button" class="icon-btn small sidebar-close" id="sidebar-close" aria-label="Close dashboard"></button>
+        </div>
+
+        <section class="panel" data-panel="history">
+          <div class="panel-head">
+            <h2>Browsing History</h2>
+            <button id="clear-history-btn" class="btn ghost danger small" type="button">Clear all</button>
+          </div>
+          <div class="filters">
+            <input id="history-search" class="input" type="search" placeholder="Search title or URL" aria-label="Search history">
+            <div class="filter-row">
+              <select id="history-range" class="input" aria-label="Filter history by date">
+                <option value="all">All time</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">Last 7 days</option>
+                <option value="month">Last 30 days</option>
+                <option value="date">Pick a date…</option>
+              </select>
+              <input id="history-date" class="input" type="date" aria-label="History date" hidden>
+            </div>
+          </div>
+          <div id="history-list" class="list"></div>
+        </section>
+
+        <section class="panel" data-panel="activity" hidden>
+          <div class="panel-head">
+            <h2>Activity Log</h2>
+            <button id="clear-logs-btn" class="btn ghost danger small" type="button">Clear logs</button>
+          </div>
+          <div class="filters">
+            <input id="log-search" class="input" type="search" placeholder="Search actions" aria-label="Search activity log">
+            <select id="log-result" class="input" aria-label="Filter by result">
+              <option value="all">All results</option>
+              <option value="Success">Success only</option>
+              <option value="Failed">Failed only</option>
+            </select>
+          </div>
+          <div id="log-list" class="list"></div>
+        </section>
+
+        <section class="panel" data-panel="stats" hidden>
+          <div class="panel-head"><h2>Browser Statistics</h2></div>
+          <div id="stats-grid" class="stats-grid"></div>
+          <h3 class="subhead">Tab overview</h3>
+          <div id="tab-overview"></div>
+        </section>
+
+        <section class="panel" data-panel="health" hidden>
+          <div class="panel-head">
+            <h2>Consistency Checker</h2>
+            <button id="run-checks-btn" class="btn ghost small" type="button">Run now</button>
+          </div>
+          <div id="health-summary" class="health-summary"></div>
+          <div id="health-list" class="check-list"></div>
+          <button id="repair-btn" class="btn small" type="button" hidden>Repair state</button>
+          <p class="hint">Checks run automatically after every action. Use <em>Settings → Checker demo</em> to break the state on purpose and watch them catch it.</p>
+        </section>
+
+        <section class="panel" data-panel="tabs" hidden>
+          <div class="panel-head"><h2>Tabs</h2></div>
+          <input id="tabs-panel-search" class="input" type="search" placeholder="Search open tabs" aria-label="Search open tabs">
+          <div id="tabs-panel-open" class="list"></div>
+          <div class="panel-head"><h3 class="subhead">Recently closed</h3></div>
+          <div id="tabs-panel-closed" class="list"></div>
+          <div class="panel-head"><h3 class="subhead">Bookmarks</h3></div>
+          <div id="tabs-panel-bookmarks" class="list"></div>
+        </section>
+      </aside>
+    </div>
+
+    <!-- 6. Bottom status bar -->
+    <footer class="statusbar">
+      <span class="sb-item"><span class="sb-key">Tab</span> <strong id="sb-tab">–</strong></span>
+      <span class="sb-item sb-url"><span class="sb-key">URL</span> <span id="sb-url">–</span></span>
+      <span class="sb-item"><span class="sb-key">Health</span> <span id="sb-health">–</span></span>
+      <span class="sb-item"><span class="sb-key">Last validation</span> <span id="sb-validation">–</span></span>
+      <span class="sb-item"><span id="sb-saved">–</span></span>
+    </footer>
+  </div>
+
+  <div id="toast-host" class="toast-host" aria-live="polite"></div>
+  <div id="context-menu" class="menu context-menu" role="menu" hidden></div>
+
+  <dialog id="shortcuts-dialog" class="dialog">
+    <h3>Keyboard shortcuts</h3>
+    <p class="hint">Some browsers reserve Ctrl/Cmd shortcuts for themselves, so every one also has an <kbd>Alt</kbd> (<kbd>Option</kbd>) version that always works.</p>
+    <table class="shortcut-table">
+      <tbody>
+        <tr><td>Back / Forward</td><td><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></td></tr>
+        <tr><td>New tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>T</kbd> · <kbd>Alt</kbd> + <kbd>T</kbd></td></tr>
+        <tr><td>Close tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>W</kbd> · <kbd>Alt</kbd> + <kbd>W</kbd></td></tr>
+        <tr><td>Reopen closed tab</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> · <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></td></tr>
+        <tr><td>Focus address bar</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>L</kbd> · <kbd>Alt</kbd> + <kbd>L</kbd> · <kbd>F6</kbd></td></tr>
+        <tr><td>Open history</td><td><kbd>Ctrl/Cmd</kbd> + <kbd>H</kbd> · <kbd>Alt</kbd> + <kbd>H</kbd></td></tr>
+        <tr><td>Duplicate tab</td><td><kbd>Alt</kbd> + <kbd>D</kbd></td></tr>
+        <tr><td>Next / previous tab (cycle)</td><td><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>→</kbd> / <kbd>←</kbd></td></tr>
+        <tr><td>Jump to tab 1–8 / last tab</td><td><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>8</kbd> / <kbd>9</kbd></td></tr>
+        <tr><td>Refresh page</td><td><kbd>Alt</kbd> + <kbd>R</kbd> · <kbd>F5</kbd></td></tr>
+        <tr><td>Visit entered URL</td><td><kbd>Enter</kbd></td></tr>
+        <tr><td>Cancel editing / close menus</td><td><kbd>Esc</kbd></td></tr>
+        <tr><td>Show this list</td><td><kbd>?</kbd></td></tr>
+      </tbody>
+    </table>
+    <form method="dialog" class="dialog-actions"><button class="btn primary" value="close">Got it</button></form>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog">
+    <form method="dialog">
+      <h3 id="confirm-title">Are you sure?</h3>
+      <p id="confirm-text"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn danger-solid" value="ok" id="confirm-ok">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/siteRegistry.js"></script>
+  <script src="js/historyManager.js"></script>
+  <script src="js/actionLogger.js"></script>
+  <script src="js/tabManager.js"></script>
+  <script src="js/browserEngine.js"></script>
+  <script src="js/consistencyChecker.js"></script>
+  <script src="js/storageManager.js"></script>
+  <script src="js/uiManager.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

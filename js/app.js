@@ -1,0 +1,739 @@
+/**
+ * app.js — controller
+ * -------------------
+ * Wires DOM events and keyboard shortcuts to the engine modules.
+ *
+ * Every state-changing action goes through act():
+ *     action → log it → render → run ConsistencyChecker → save (only if healthy)
+ */
+(function () {
+  'use strict';
+
+  const { HistoryManager, ActionLogger, TabManager, BrowserEngine, ConsistencyChecker, StorageManager, UIManager: UI } = window;
+  const A = ActionLogger.ACTIONS;
+  const $ = (id) => document.getElementById(id);
+
+  let state;
+  let theme = StorageManager.loadTheme();
+  let lastReport = null;
+  let uiFault = false;
+  let saveWarned = false;
+
+  // UI-only state (not persisted, not part of the engine).
+  const view = {
+    historyFilter: { query: '', range: 'all', date: '' },
+    logFilter: { query: '', result: 'all' },
+    tabsQuery: '',
+    addressDirty: false,
+    removed: null,
+    reloadToken: 0
+  };
+
+  // ======================================================================
+  // Core loop
+  // ======================================================================
+
+  function log(type, target, result, message) { return ActionLogger.logAction(state, type, target, result, message); }
+
+  function act(fn) {
+    try {
+      fn();
+    } catch (err) {
+      console.error(err);
+      log('Unexpected Error', '-', 'Failed', err && err.message ? err.message : String(err));
+      UI.toast('Something went wrong: ' + (err && err.message ? err.message : err), 'error');
+    }
+    commit();
+  }
+
+  function commit() {
+    try {
+      UI.renderAll(state, view);
+    } catch (err) {
+      console.error('Render failed', err);
+    }
+    if (uiFault) {
+      // Demo fault: pretend the page view got out of sync with the engine.
+      $('page-info').dataset.url = 'https://tampered.example';
+      if ($('page-url')) $('page-url').textContent = 'https://tampered.example';
+      uiFault = false;
+    }
+    validate();
+    view.removed = null;
+  }
+
+  function validate() {
+    const report = ConsistencyChecker.runAllChecks(state, UI.snapshot());
+    lastReport = report;
+    let saveInfo;
+    if (report.failed > 0) {
+      ActionLogger.logAction(state, A.CHECK, report.failed + ' check(s) failed', 'Failed', report.issues.join(' | '), { countAsAction: false });
+      UI.renderActivityLogs(state, view.logFilter);
+      saveInfo = 'Not saved – state has issues';
+    } else {
+      const res = StorageManager.saveState(state);
+      if (!res.ok) {
+        saveInfo = 'Save failed';
+        if (!saveWarned) { UI.toast(res.error, 'error'); saveWarned = true; }
+      } else {
+        saveInfo = res.persistent ? 'Saved' + (res.trimmed ? ' (trimmed)' : '') : 'Memory only – LocalStorage unavailable';
+      }
+    }
+    UI.renderStats(state);
+    UI.renderChecker(state, report, saveInfo);
+    return report;
+  }
+
+  function quietSave() {
+    if (lastReport && lastReport.failed === 0) StorageManager.saveState(state);
+  }
+
+  const label = (tab) => TabManager.tabLabel(tab);
+  const activeTab = () => TabManager.getActiveTab(state);
+  const position = (tab) => label(tab) + ' · page ' + (tab.currentIndex + 1) + ' of ' + tab.history.length;
+
+  // ======================================================================
+  // Navigation
+  // ======================================================================
+
+  function visit(input, source) {
+    act(() => {
+      const res = BrowserEngine.visitPage(state, input);
+      if (!res.ok) {
+        log(A.VISIT, String(input || '').trim().slice(0, 80) || '(empty input)', 'Failed', res.error);
+        UI.toast(res.error, 'error');
+        UI.flashAddressError();
+        return;
+      }
+      view.addressDirty = false;
+      if (document.activeElement === $('address-input')) $('address-input').blur();
+      if (res.sameAsCurrent) {
+        view.reloadToken++;
+        log(A.RELOAD, res.entry.title, 'Success', 'Same URL as the current page, so it was reloaded instead of adding a duplicate entry.');
+        return;
+      }
+      let msg = position(res.tab);
+      if (res.removedForward.length) {
+        const names = res.removedForward.map((e) => e.title).join(', ');
+        msg += ' · forward history removed: ' + names;
+        view.removed = { tabId: res.tab.id, entries: res.removedForward };
+        UI.toast('Forward history replaced: removed ' + names, 'warn');
+      }
+      if (res.trimmed.length) msg += ' · trimmed ' + res.trimmed.length + ' oldest entr' + (res.trimmed.length === 1 ? 'y' : 'ies') + ' (limit ' + HistoryManager.LIMITS.TAB_HISTORY + ')';
+      log(source === 'history' ? A.REVISIT : A.VISIT, res.entry.title + ' (' + res.entry.url + ')', 'Success', msg);
+    });
+  }
+
+  function back() {
+    act(() => {
+      const r = BrowserEngine.goBack(state);
+      const tab = activeTab();
+      if (!r.ok) { log(A.BACK, tab ? label(tab) : '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
+      log(A.BACK, r.entry.title + ' (' + r.entry.url + ')', 'Success', position(r.tab));
+    });
+  }
+
+  function forward() {
+    act(() => {
+      const r = BrowserEngine.goForward(state);
+      const tab = activeTab();
+      if (!r.ok) { log(A.FORWARD, tab ? label(tab) : '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
+      log(A.FORWARD, r.entry.title + ' (' + r.entry.url + ')', 'Success', position(r.tab));
+    });
+  }
+
+  function jump(index) {
+    const tab = activeTab();
+    if (tab && index === tab.currentIndex) return;
+    act(() => {
+      const r = BrowserEngine.goToIndex(state, index);
+      if (!r.ok) { log(A.JUMP, 'position ' + index, 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
+      log(A.JUMP, r.entry.title + ' (' + r.entry.url + ')', 'Success', position(r.tab) + ' · no entries were removed');
+    });
+  }
+
+  function refresh() {
+    act(() => {
+      const r = BrowserEngine.refreshPage(state);
+      if (!r.ok) { log(A.RELOAD, '-', 'Failed', r.error); return; }
+      view.reloadToken++;
+      log(A.RELOAD, r.entry ? r.entry.title : 'New Tab', 'Success', label(r.tab));
+    });
+  }
+
+  // ======================================================================
+  // Tabs
+  // ======================================================================
+
+  function newTab() {
+    act(() => {
+      const tab = TabManager.createTab(state);
+      view.addressDirty = false;
+      log(A.NEW_TAB, label(tab), 'Success', state.tabs.length + ' tab(s) open');
+    });
+    focusAddress();
+  }
+
+  function switchTab(id) {
+    if (id === state.activeTabId) return;
+    act(() => {
+      const r = TabManager.switchTab(state, id);
+      if (!r.ok) { log(A.SWITCH_TAB, id, 'Failed', r.error); return; }
+      view.addressDirty = false;
+      log(A.SWITCH_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', r.tab.history.length ? position(r.tab) : 'New Tab page');
+    });
+  }
+
+  function closeTab(id) {
+    act(() => {
+      const r = TabManager.closeTab(state, id);
+      if (!r.ok) { log(A.CLOSE_TAB, id, 'Failed', r.error); UI.toast(r.error, 'error'); return; }
+      view.addressDirty = false;
+      const now = TabManager.getActiveTab(state);
+      const msg = r.replacement ? 'Last tab closed, so a fresh New Tab was opened.' : r.wasActive ? 'Switched to ' + label(now) + '.' : 'Active tab unchanged.';
+      log(A.CLOSE_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', msg + (r.tab.history.length ? ' Saved to recently closed.' : ''));
+      if (r.tab.history.length) UI.toast('Closed ' + label(r.tab) + ' (' + r.tab.title + ')', '', { label: 'Undo', onClick: () => reopen() });
+    });
+  }
+
+  function closeOthers(id) {
+    act(() => {
+      const r = TabManager.closeOtherTabs(state, id);
+      if (!r.ok) { log(A.CLOSE_TAB, id, 'Failed', r.error); return; }
+      log(A.CLOSE_TAB, r.closed + ' other tab(s)', 'Success', 'Kept ' + label(TabManager.getTab(state, id)) + ' and pinned tabs.');
+    });
+  }
+
+  function duplicate(id) {
+    act(() => {
+      const r = TabManager.duplicateTab(state, id || state.activeTabId);
+      if (!r.ok) { log(A.DUPLICATE_TAB, String(id), 'Failed', r.error); return; }
+      log(A.DUPLICATE_TAB, label(r.source) + ' → ' + label(r.tab), 'Success', 'Copied ' + r.tab.history.length + ' history entr' + (r.tab.history.length === 1 ? 'y' : 'ies') + '; the copy now has its own independent history.');
+    });
+  }
+
+  function reopen(closedId) {
+    act(() => {
+      const r = TabManager.reopenClosedTab(state, closedId);
+      if (!r.ok) { log(A.REOPEN_TAB, '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
+      view.addressDirty = false;
+      log(A.REOPEN_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', 'Restored ' + r.tab.history.length + ' entries at ' + position(r.tab));
+    });
+  }
+
+  function moveTab(id, to) {
+    act(() => {
+      const r = TabManager.moveTab(state, id, to);
+      if (!r.ok) { log(A.MOVE_TAB, id, 'Failed', r.error); return; }
+      log(A.MOVE_TAB, label(r.tab), 'Success', 'Position ' + (r.from + 1) + ' → ' + (r.to + 1));
+    });
+  }
+
+  function togglePin(id) {
+    act(() => {
+      const r = TabManager.togglePin(state, id);
+      if (!r.ok) { log(A.PIN_TAB, id, 'Failed', r.error); return; }
+      log(r.pinned ? A.PIN_TAB : A.UNPIN_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', '');
+    });
+  }
+
+  function cycle(dir) {
+    act(() => {
+      const r = TabManager.cycleTab(state, dir);
+      if (!r.ok) { log(A.SWITCH_TAB, 'cycle', 'Failed', r.error); return; }
+      view.addressDirty = false;
+      log(A.SWITCH_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', 'Cycled ' + (dir < 0 ? 'backward' : 'forward'));
+    });
+  }
+
+  function jumpToTab(n) {
+    const tab = n === 9 ? state.tabs[state.tabs.length - 1] : state.tabs[n - 1];
+    if (tab) switchTab(tab.id);
+  }
+
+  // ======================================================================
+  // History, logs, bookmarks
+  // ======================================================================
+
+  async function clearHistory() {
+    if (!state.globalHistory.length) { UI.toast('History is already empty.'); return; }
+    const ok = await UI.confirmDialog('Clear all browsing history?', 'This removes ' + state.globalHistory.length + ' record(s) from the History dashboard. Open tabs keep their back/forward stacks, just like a real browser.', 'Clear history');
+    if (!ok) return;
+    act(() => {
+      const n = HistoryManager.clearHistory(state);
+      log(A.HISTORY_CLEARED, n + ' record(s)', 'Success', 'Tab navigation stacks were left intact.');
+    });
+  }
+
+  function removeHistory(id) {
+    act(() => {
+      const r = HistoryManager.removeHistoryEntry(state, id);
+      if (!r) { log(A.HISTORY_REMOVED, id, 'Failed', 'Record not found.'); return; }
+      log(A.HISTORY_REMOVED, r.title + ' (' + r.url + ')', 'Success', '');
+    });
+  }
+
+  async function clearLogs() {
+    if (!state.logs.length) return;
+    const ok = await UI.confirmDialog('Clear the activity log?', 'All ' + state.logs.length + ' log entries will be removed.', 'Clear logs');
+    if (!ok) return;
+    act(() => {
+      const n = ActionLogger.clearLogs(state);
+      log(A.LOGS_CLEARED, n + ' entr' + (n === 1 ? 'y' : 'ies'), 'Success', '');
+    });
+  }
+
+  function toggleBookmark() {
+    const e = BrowserEngine.getCurrentEntry(activeTab());
+    if (!e) return;
+    act(() => {
+      const i = state.bookmarks.findIndex((b) => b.url === e.url);
+      if (i >= 0) { state.bookmarks.splice(i, 1); log(A.BOOKMARK_REMOVE, e.title + ' (' + e.url + ')', 'Success', ''); UI.toast('Bookmark removed'); }
+      else { state.bookmarks.push({ url: e.url, title: e.title, addedAt: Date.now() }); log(A.BOOKMARK_ADD, e.title + ' (' + e.url + ')', 'Success', ''); UI.toast('Bookmarked ' + e.title, 'ok'); }
+    });
+  }
+
+  function removeBookmark(url) {
+    act(() => {
+      const i = state.bookmarks.findIndex((b) => b.url === url);
+      if (i < 0) { log(A.BOOKMARK_REMOVE, url, 'Failed', 'Bookmark not found.'); return; }
+      const b = state.bookmarks.splice(i, 1)[0];
+      log(A.BOOKMARK_REMOVE, b.title + ' (' + b.url + ')', 'Success', '');
+    });
+  }
+
+  // ======================================================================
+  // Settings: theme, export/import, reset, checker demo
+  // ======================================================================
+
+  function toggleTheme() {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    StorageManager.saveTheme(theme);
+    UI.renderTheme(theme);
+    act(() => log(A.THEME, theme === 'dark' ? 'Dark mode' : 'Light mode', 'Success', 'Saved in LocalStorage'));
+  }
+
+  function exportData() {
+    act(() => {
+      const json = StorageManager.exportData(state);
+      const blob = new Blob([json], { type: 'application/json' });
+      const a = document.createElement('a');
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'browser-engine-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      log(A.EXPORT, a.download, 'Success', state.tabs.length + ' tabs, ' + state.globalHistory.length + ' history records, ' + state.logs.length + ' log entries');
+      UI.toast('Exported ' + a.download, 'ok');
+    });
+  }
+
+  function importFile(file) {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { act(() => log(A.IMPORT, file.name, 'Failed', 'File is larger than 5 MB.')); UI.toast('That file is too large to import (max 5 MB).', 'error'); return; }
+    const reader = new FileReader();
+    reader.onerror = () => { act(() => log(A.IMPORT, file.name, 'Failed', 'Could not read the file.')); UI.toast('Could not read the file.', 'error'); };
+    reader.onload = async () => {
+      const res = StorageManager.importData(reader.result);
+      if (!res.ok) { act(() => log(A.IMPORT, file.name, 'Failed', res.error)); UI.toast(res.error, 'error'); return; }
+      const ok = await UI.confirmDialog('Replace the current session?', 'Import ' + res.summary + ' from "' + file.name + '". Your current tabs, history and logs will be replaced.', 'Import');
+      if (!ok) return;
+      state = res.state;
+      view.addressDirty = false;
+      act(() => log(A.IMPORT, file.name, 'Success', res.summary));
+      UI.toast('Imported ' + res.summary, 'ok');
+    };
+    reader.readAsText(file);
+  }
+
+  async function resetSimulation() {
+    const ok = await UI.confirmDialog('Reset the simulation?', 'All tabs, browsing history, activity logs, bookmarks and statistics will be erased. Your theme is kept.', 'Reset everything');
+    if (!ok) return;
+    StorageManager.clearSaved();
+    state = StorageManager.createDefaultState();
+    view.addressDirty = false;
+    act(() => log(A.RESET, 'Everything', 'Success', 'Started a fresh session'));
+    UI.toast('Simulation reset', 'ok');
+  }
+
+  function injectFault(kind) {
+    act(() => {
+      const tab = activeTab() || state.tabs[0];
+      if (kind === 'index') {
+        tab.currentIndex = tab.history.length + 3;
+        log(A.FAULT, label(tab), 'Success', 'Set currentIndex to ' + tab.currentIndex + ' (history has ' + tab.history.length + ' entries)');
+      } else if (kind === 'active') {
+        state.activeTabId = 'tab-ghost';
+        log(A.FAULT, 'activeTabId', 'Success', 'Pointed the active tab at a tab that does not exist');
+      } else if (kind === 'shared') {
+        if (state.tabs.length < 2) TabManager.createTab(state, { activate: false });
+        const [a, b] = state.tabs;
+        b.history = a.history;
+        b.currentIndex = a.currentIndex;
+        b.title = a.title;
+        log(A.FAULT, label(a) + ' + ' + label(b), 'Success', 'Made two tabs share one history array');
+      } else if (kind === 'ui') {
+        uiFault = true;
+        log(A.FAULT, 'Page view', 'Success', 'Made the page show a URL that is not the active entry');
+      }
+    });
+    openPanel('health');
+    UI.toast('Fault injected. The checker should flag it; use “Repair state” to fix.', 'warn');
+  }
+
+  function repair() {
+    act(() => {
+      const fixes = ConsistencyChecker.repairState(state);
+      view.addressDirty = false;
+      log(A.REPAIR, fixes.length + ' fix(es)', 'Success', fixes.join(' ') || 'Nothing needed repairing (UI-only issues are fixed by re-rendering).');
+      UI.toast(fixes.length ? 'Repaired: ' + fixes.length + ' fix(es) applied' : 'Re-rendered the UI; no state repairs were needed.', 'ok');
+    });
+  }
+
+  function runChecksNow() {
+    UI.renderAll(state, view);
+    const r = validate();
+    ActionLogger.logAction(state, A.CHECK, 'Manual run', r.failed ? 'Failed' : 'Success', r.failed ? r.issues.join(' | ') : 'All ' + r.passed + ' checks passed', { countAsAction: true });
+    UI.renderActivityLogs(state, view.logFilter);
+    UI.renderStats(state);
+    quietSave();
+    UI.toast(r.failed ? r.label + ': ' + r.failed + ' check(s) failed' : 'All Checks Passed (' + r.passed + '/' + (r.total - r.skipped) + ')', r.failed ? 'error' : 'ok');
+  }
+
+  // ======================================================================
+  // Sidebar & menus
+  // ======================================================================
+
+  function openPanel(name) {
+    state.settings.sidebarOpen = true;
+    if (name) state.settings.sidebarPanel = name;
+    UI.renderSidebar(state);
+    quietSave();
+  }
+  function toggleSidebar(force) {
+    state.settings.sidebarOpen = typeof force === 'boolean' ? force : !state.settings.sidebarOpen;
+    UI.renderSidebar(state);
+    quietSave();
+  }
+
+  function focusAddress() {
+    const input = $('address-input');
+    input.focus();
+    input.select();
+  }
+
+  const menus = [['settings-btn', 'settings-menu'], ['tab-search-btn', 'tab-search-menu']];
+  function closeMenus(except) {
+    menus.forEach(([b, m]) => { if (m !== except) { $(m).hidden = true; $(b).setAttribute('aria-expanded', 'false'); } });
+    UI.hideContextMenu();
+  }
+  function toggleMenu(btnId, menuId) {
+    const menu = $(menuId);
+    const opening = menu.hidden;
+    closeMenus(menuId);
+    menu.hidden = !opening;
+    $(btnId).setAttribute('aria-expanded', String(opening));
+    if (opening && menuId === 'tab-search-menu') {
+      $('tab-search-input').value = '';
+      UI.renderTabSearch(state, '');
+      $('tab-search-input').focus();
+    }
+  }
+
+  function tabContextMenu(id, x, y) {
+    const tab = TabManager.getTab(state, id);
+    if (!tab) return;
+    UI.showContextMenu(x, y, [
+      { label: label(tab) + ' — ' + tab.title, header: true },
+      { label: 'New tab', icon: 'plus', onClick: newTab },
+      { label: 'Duplicate', icon: 'copy', onClick: () => duplicate(id) },
+      { label: tab.pinned ? 'Unpin' : 'Pin', icon: 'pin', onClick: () => togglePin(id) },
+      'sep',
+      { label: 'Close tab', icon: 'close', onClick: () => closeTab(id) },
+      { label: 'Close other tabs', icon: 'trash', disabled: state.tabs.length < 2, onClick: () => closeOthers(id) },
+      { label: 'Reopen closed tab', icon: 'reopen', disabled: !state.closedTabs.length, onClick: () => reopen() }
+    ]);
+  }
+
+  function navHistoryMenu(dir, x, y) {
+    const tab = activeTab();
+    if (!tab) return;
+    const items = [];
+    if (dir < 0) for (let i = tab.currentIndex - 1; i >= 0 && items.length < 12; i--) items.push(i);
+    else for (let i = tab.currentIndex + 1; i < tab.history.length && items.length < 12; i++) items.push(i);
+    if (!items.length) return;
+    UI.showContextMenu(x, y, [{ label: dir < 0 ? 'Back history' : 'Forward history', header: true }].concat(items.map((i) => ({
+      label: tab.history[i].title, sub: '#' + i + ' · ' + tab.history[i].url, onClick: () => jump(i)
+    }))));
+  }
+
+  // ======================================================================
+  // Event wiring
+  // ======================================================================
+
+  function bindEvents() {
+    $('address-form').addEventListener('submit', (e) => { e.preventDefault(); visit($('address-input').value, 'address'); });
+    $('address-input').addEventListener('input', () => { view.addressDirty = true; });
+    $('address-input').addEventListener('focus', (e) => e.target.select());
+    $('address-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { view.addressDirty = false; UI.updateNavigationButtons(state, view); e.target.blur(); }
+    });
+
+    $('back-btn').addEventListener('click', back);
+    $('forward-btn').addEventListener('click', forward);
+    $('back-btn').addEventListener('contextmenu', (e) => { e.preventDefault(); navHistoryMenu(-1, e.clientX, e.clientY); });
+    $('forward-btn').addEventListener('contextmenu', (e) => { e.preventDefault(); navHistoryMenu(1, e.clientX, e.clientY); });
+    $('refresh-btn').addEventListener('click', refresh);
+    $('bookmark-btn').addEventListener('click', toggleBookmark);
+    $('new-tab-btn').addEventListener('click', newTab);
+    $('history-btn').addEventListener('click', () => {
+      const open = state.settings.sidebarOpen && state.settings.sidebarPanel === 'history';
+      if (open) toggleSidebar(false); else { openPanel('history'); $('history-search').focus(); }
+    });
+    $('sidebar-toggle').addEventListener('click', () => toggleSidebar());
+    $('sidebar-close').addEventListener('click', () => toggleSidebar(false));
+    $('system-status').addEventListener('click', () => openPanel('health'));
+    $('theme-toggle').addEventListener('click', toggleTheme);
+
+    // Tab strip
+    const strip = $('tab-strip');
+    strip.addEventListener('click', (e) => {
+      const tabEl = e.target.closest('.tab');
+      if (!tabEl) return;
+      const id = tabEl.dataset.tabId;
+      const action = e.target.closest('[data-action]');
+      if (action && action.dataset.action === 'close') { e.stopPropagation(); closeTab(id); return; }
+      if (action && action.dataset.action === 'duplicate') { e.stopPropagation(); duplicate(id); return; }
+      switchTab(id);
+    });
+    strip.addEventListener('auxclick', (e) => { const t = e.target.closest('.tab'); if (t && e.button === 1) { e.preventDefault(); closeTab(t.dataset.tabId); } });
+    strip.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+    strip.addEventListener('contextmenu', (e) => { const t = e.target.closest('.tab'); if (!t) return; e.preventDefault(); tabContextMenu(t.dataset.tabId, e.clientX, e.clientY); });
+    strip.addEventListener('keydown', (e) => {
+      const t = e.target.closest('.tab');
+      if (!t) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchTab(t.dataset.tabId); }
+      if (e.key === 'Delete') { e.preventDefault(); closeTab(t.dataset.tabId); }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        const all = Array.from(strip.querySelectorAll('.tab'));
+        const i = all.indexOf(t);
+        const next = all[(i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length];
+        if (next) next.focus();
+      }
+    });
+
+    // Drag & drop reordering
+    let dragId = null;
+    const clearMarks = () => strip.querySelectorAll('.drop-before, .drop-after, .dragging').forEach((el) => el.classList.remove('drop-before', 'drop-after', 'dragging'));
+    strip.addEventListener('dragstart', (e) => {
+      const t = e.target.closest('.tab');
+      if (!t) return;
+      dragId = t.dataset.tabId;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragId);
+      t.classList.add('dragging');
+    });
+    strip.addEventListener('dragover', (e) => {
+      if (!dragId) return;
+      e.preventDefault();
+      const t = e.target.closest('.tab');
+      strip.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+      if (!t || t.dataset.tabId === dragId) return;
+      const r = t.getBoundingClientRect();
+      t.classList.add(e.clientX < r.left + r.width / 2 ? 'drop-before' : 'drop-after');
+    });
+    strip.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const t = e.target.closest('.tab');
+      const id = dragId;
+      dragId = null;
+      clearMarks();
+      if (!id || !t || t.dataset.tabId === id) return;
+      const r = t.getBoundingClientRect();
+      const after = e.clientX >= r.left + r.width / 2;
+      const from = TabManager.getTabIndex(state, id);
+      let to = TabManager.getTabIndex(state, t.dataset.tabId) + (after ? 1 : 0);
+      if (from < to) to -= 1;
+      if (to !== from) moveTab(id, to);
+    });
+    strip.addEventListener('dragend', () => { dragId = null; clearMarks(); });
+
+    // Delegated clicks for links rendered anywhere (pages, NTP, history, bookmarks, menus)
+    document.addEventListener('click', (e) => {
+      const t = e.target;
+      const rmHist = t.closest('[data-remove-history]');
+      if (rmHist) { e.stopPropagation(); removeHistory(rmHist.dataset.removeHistory); return; }
+      const rmBm = t.closest('[data-remove-bookmark]');
+      if (rmBm) { e.stopPropagation(); removeBookmark(rmBm.dataset.removeBookmark); return; }
+      const reopenEl = t.closest('[data-reopen]');
+      if (reopenEl) { closeMenus(); reopen(reopenEl.dataset.reopen); return; }
+      const sw = t.closest('[data-switch-tab]');
+      if (sw) { closeMenus(); switchTab(sw.dataset.switchTab); return; }
+      const st = t.closest('[data-stack-index]');
+      if (st) { jump(Number(st.dataset.stackIndex)); return; }
+      const v = t.closest('[data-visit]');
+      if (v) {
+        e.preventDefault();
+        const fromHistory = !!v.closest('#history-list');
+        if (window.matchMedia('(max-width: 900px)').matches && v.closest('#sidebar')) toggleSidebar(false);
+        visit(v.dataset.visit, fromHistory ? 'history' : 'link');
+        return;
+      }
+      const cmd = t.closest('#settings-menu [data-cmd]');
+      if (cmd) { closeMenus(); runCommand(cmd.dataset.cmd); return; }
+      if (!t.closest('.menu') && !t.closest('[aria-haspopup]')) closeMenus();
+    });
+
+    document.addEventListener('submit', (e) => {
+      const f = e.target;
+      if (f.matches('[data-ntp-form]')) { e.preventDefault(); visit(f.q.value, 'address'); }
+      if (f.matches('[data-site-search]')) {
+        e.preventDefault();
+        const q = f.q.value.trim();
+        if (!q) { UI.toast('Type something to search for.', 'warn'); return; }
+        visit('https://google.com/search?q=' + encodeURIComponent(q), 'link');
+      }
+    });
+
+    $('settings-btn').addEventListener('click', () => toggleMenu('settings-btn', 'settings-menu'));
+    $('tab-search-btn').addEventListener('click', () => toggleMenu('tab-search-btn', 'tab-search-menu'));
+    $('tab-search-input').addEventListener('input', (e) => UI.renderTabSearch(state, e.target.value));
+    $('tab-search-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { const first = $('tab-search-results').querySelector('[data-switch-tab]'); if (first) { closeMenus(); switchTab(first.dataset.switchTab); } }
+    });
+    $('import-file').addEventListener('change', (e) => { importFile(e.target.files[0]); e.target.value = ''; });
+
+    // Sidebar panels and filters
+    document.querySelectorAll('.sidebar-tabs [role="tab"]').forEach((b) => b.addEventListener('click', () => openPanel(b.dataset.panel)));
+    $('history-search').addEventListener('input', (e) => { view.historyFilter.query = e.target.value; UI.renderHistory(state, view.historyFilter); });
+    $('history-range').addEventListener('change', (e) => {
+      view.historyFilter.range = e.target.value;
+      $('history-date').hidden = e.target.value !== 'date';
+      if (e.target.value === 'date' && !$('history-date').value) $('history-date').valueAsDate = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+      view.historyFilter.date = $('history-date').value;
+      UI.renderHistory(state, view.historyFilter);
+    });
+    $('history-date').addEventListener('change', (e) => { view.historyFilter.date = e.target.value; UI.renderHistory(state, view.historyFilter); });
+    $('log-search').addEventListener('input', (e) => { view.logFilter.query = e.target.value; UI.renderActivityLogs(state, view.logFilter); });
+    $('log-result').addEventListener('change', (e) => { view.logFilter.result = e.target.value; UI.renderActivityLogs(state, view.logFilter); });
+    $('tabs-panel-search').addEventListener('input', (e) => { view.tabsQuery = e.target.value; UI.renderTabsPanel(state, view.tabsQuery); });
+    $('clear-history-btn').addEventListener('click', clearHistory);
+    $('clear-logs-btn').addEventListener('click', clearLogs);
+    $('run-checks-btn').addEventListener('click', runChecksNow);
+    $('repair-btn').addEventListener('click', repair);
+
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('beforeunload', quietSave);
+    window.addEventListener('resize', () => UI.hideContextMenu());
+  }
+
+  function runCommand(cmd) {
+    switch (cmd) {
+      case 'export': return exportData();
+      case 'import': return $('import-file').click();
+      case 'toggle-sidebar': return toggleSidebar();
+      case 'shortcuts': return showShortcuts();
+      case 'fault-index': return injectFault('index');
+      case 'fault-active': return injectFault('active');
+      case 'fault-shared': return injectFault('shared');
+      case 'fault-ui': return injectFault('ui');
+      case 'repair': return repair();
+      case 'reset': return resetSimulation();
+      default: return undefined;
+    }
+  }
+
+  function showShortcuts() {
+    const d = $('shortcuts-dialog');
+    if (typeof d.showModal === 'function') { if (!d.open) d.showModal(); } else UI.toast('Alt+←/→ back/forward · Alt+T new tab · Alt+W close · Alt+Shift+T reopen');
+  }
+
+  // ======================================================================
+  // Keyboard shortcuts
+  // ======================================================================
+
+  function isTyping(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  }
+
+  function onKeyDown(e) {
+    const mod = e.ctrlKey || e.metaKey;
+    const typing = isTyping(e.target);
+    const code = e.code;
+    const key = (e.key || '').toLowerCase();
+    const dialogOpen = document.querySelector('dialog[open]');
+    if (dialogOpen) return;
+
+    const run = (fn) => { e.preventDefault(); e.stopPropagation(); closeMenus(); fn(); };
+
+    if (e.key === 'Escape') { closeMenus(); return; }
+
+    // Ctrl/Cmd shortcuts (work even while typing: they never insert text).
+    if (mod && !e.altKey) {
+      if (e.shiftKey && key === 't') return run(() => reopen());
+      if (!e.shiftKey && key === 't') return run(newTab);
+      if (!e.shiftKey && key === 'w') return run(() => closeTab(state.activeTabId));
+      if (!e.shiftKey && key === 'l') return run(focusAddress);
+      if (!e.shiftKey && key === 'h' && !(typing && e.ctrlKey && !e.metaKey)) return run(() => { openPanel('history'); $('history-search').focus(); });
+      return;
+    }
+    if (e.key === 'F6') return run(focusAddress);
+    if (e.key === 'F5' && !mod) return run(refresh);
+
+    // Alt shortcuts are skipped while typing, because Option+key types characters on macOS
+    // and Option+Arrow moves the caret by word.
+    if (e.altKey && !mod) {
+      if (typing) return;
+      if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) return run(() => cycle(e.key === 'ArrowRight' ? 1 : -1));
+      if (e.shiftKey && code === 'KeyT') return run(() => reopen());
+      if (e.shiftKey) return;
+      if (e.key === 'ArrowLeft') return run(back);
+      if (e.key === 'ArrowRight') return run(forward);
+      if (code === 'KeyT') return run(newTab);
+      if (code === 'KeyW') return run(() => closeTab(state.activeTabId));
+      if (code === 'KeyL') return run(focusAddress);
+      if (code === 'KeyH') return run(() => { openPanel('history'); $('history-search').focus(); });
+      if (code === 'KeyD') return run(() => duplicate(state.activeTabId));
+      if (code === 'KeyR') return run(refresh);
+      const digit = /^Digit([1-9])$/.exec(code);
+      if (digit) return run(() => jumpToTab(Number(digit[1])));
+      return;
+    }
+
+    if (!typing && !mod && e.key === '?') return run(showShortcuts);
+  }
+
+  // ======================================================================
+  // Boot
+  // ======================================================================
+
+  function boot() {
+    UI.init();
+    UI.renderTheme(theme);
+    const loaded = StorageManager.loadState();
+    state = loaded.state;
+    // On small screens the dashboard is an overlay, so start with it closed.
+    if (window.matchMedia('(max-width: 900px)').matches) state.settings.sidebarOpen = false;
+    if (loaded.status === 'restored') {
+      ActionLogger.logAction(state, A.RESTORE, state.tabs.length + ' tab(s)', 'Success', 'Previous session restored from LocalStorage', { countAsAction: false });
+    } else if (loaded.status === 'recovered') {
+      ActionLogger.logAction(state, A.RESTORE, state.tabs.length + ' tab(s)', 'Success', 'Restored with repairs: ' + loaded.errors.slice(0, 5).join(' '), { countAsAction: false });
+      UI.toast('Saved session had problems and was repaired. See the Activity log.', 'warn');
+    } else if (loaded.status === 'corrupt') {
+      ActionLogger.logAction(state, A.RESTORE, 'LocalStorage', 'Failed', loaded.errors.slice(0, 5).join(' '), { countAsAction: false });
+      UI.toast('Saved data was corrupted, so a fresh session was started.', 'error');
+    }
+    if (!StorageManager.isPersistent()) UI.toast('LocalStorage is unavailable; this session will not survive a refresh.', 'warn');
+    bindEvents();
+    commit();
+    // Expose for debugging / demos in the console.
+    window.BrowserApp = { get state() { return state; }, get lastReport() { return lastReport; }, visit, back, forward, newTab, closeTab, switchTab, duplicate, reopen };
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
