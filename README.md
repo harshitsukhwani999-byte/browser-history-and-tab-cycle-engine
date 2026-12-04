@@ -70,7 +70,16 @@ node tests/engine.test.js
 - **Activity**: every action with its type, target, timestamp and Success/Failed result. Search, filter by result, clear.
 - **Stats**: pages visited, tabs created, open tabs, back/forward operations, actions, consistency checks run, refreshes, history records, recently closed. Includes a per-tab overview table.
 - **Health**: live results of the 12 consistency checks, with a manual "Run now" and a "Repair state" button.
-- **Tabs**: searchable open tabs, recently closed tabs and bookmarks.
+- **Tabs**: searchable open tabs and bookmarks.
+- **Closed**: the recently closed tabs viewer (see below).
+
+### Recently closed tabs viewer
+- A **Closed** button in the tab bar shows how many tabs are waiting to be reopened. Click it, or press **Alt+Shift+C**, to open the list. The same list is in the sidebar's **Closed** panel.
+- Each closed tab is shown as a card with its title, tab number, page count, which page it was on and when it was closed. Its **whole history trail** is shown too (e.g. Google → YouTube → Instagram), with the page it was on highlighted and forward pages dashed.
+- **Reopen** any tab from the list, not just the last one. It comes back where it was in the tab bar, with its full back/forward history and on the same page.
+- **Reopen all** restores every closed tab in its original position. **Remove** (×) forgets a single tab without reopening it, and **Clear** empties the list.
+- Search closed tabs by title or by any URL in their history.
+- The last 10 closed tabs are kept, and the list survives a page refresh. Every reopen, removal and clear is written to the Activity log and validated by the consistency checker.
 
 ### Extras
 - **History stack strip** under the toolbar. It visualises the active tab's stack, highlights the current pointer and dashes the forward entries. Click any node to jump there, and right-click Back/Forward for a Chrome-style history menu.
@@ -92,6 +101,7 @@ Browsers reserve some Ctrl/Cmd shortcuts for themselves (Chrome never hands Ctrl
 | New tab | Ctrl/Cmd + T · Alt + T |
 | Close tab | Ctrl/Cmd + W · Alt + W |
 | Reopen closed tab | Ctrl/Cmd + Shift + T · Alt + Shift + T |
+| Show recently closed tabs | Alt + Shift + C |
 | Focus address bar | Ctrl/Cmd + L · Alt + L · F6 |
 | Open history | Ctrl/Cmd + H · Alt + H |
 | Duplicate tab | Alt + D |
@@ -111,7 +121,7 @@ server/
 │   ├── siteRegistry.js        URL normalisation/validation + simulated site profiles
 │   ├── historyManager.js      Tab stacks (push with forward truncation) + global history log
 │   ├── actionLogger.js        Activity log
-│   ├── tabManager.js          Create / switch / close / duplicate / reopen / move / pin / cycle
+│   ├── tabManager.js          Create / switch / close / duplicate / reopen (one or all) / move / pin / cycle
 │   ├── browserEngine.js       visitPage / goBack / goForward / goToIndex / refreshPage
 │   ├── consistencyChecker.js  12 validation checks + repairState
 │   ├── storageManager.js      LocalStorage save/load, sanitising, export/import, theme
@@ -223,7 +233,7 @@ Data loaded from LocalStorage or an imported file is never trusted. `StorageMana
 | 6 | Several tabs and pages, save, reload | Tabs, histories, positions, active tab and logs restored, and new ids don't collide |
 | 7 | Navigate and corrupt the state in four different ways | Checks run once per action, report *All Checks Passed* when healthy, and catch each corruption |
 
-Edge cases also covered: back/forward with nowhere to go, empty/invalid/unsafe URLs, URL normalisation, re-visiting the current page, closing the last tab, reopening closed tabs, clearing history with tabs open, history search and date filters, pinning and reordering, corrupted LocalStorage, export → import round trips with invalid files rejected, the per-tab history limit, and activity-log filtering.
+Edge cases also covered: back/forward with nowhere to go, empty/invalid/unsafe URLs, URL normalisation, re-visiting the current page, closing the last tab, reopening closed tabs (any one, all at once, removing and clearing the list), clearing history with tabs open, history search and date filters, pinning and reordering, corrupted LocalStorage, export → import round trips with invalid files rejected, the per-tab history limit, and activity-log filtering.
 
 ```
 Required scenarios
@@ -234,6 +244,6 @@ Required scenarios
   ✓ Test 5: Duplicate tab, then navigate the copy
   ✓ Test 6: Persistence (save → reload restores tabs and histories)
   ✓ Test 7: Consistency checker runs and detects real problems
-  … 13 edge-case tests …
-20 passed, 0 failed
+  … 14 edge-case tests …
+21 passed, 0 failed
 ```

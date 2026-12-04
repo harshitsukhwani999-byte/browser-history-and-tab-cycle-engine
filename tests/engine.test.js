@@ -244,6 +244,32 @@ test('Reopen recently closed tab restores history and position', () => {
   assert(!TabManager.reopenClosedTab(s).ok, 'nothing left to reopen');
 });
 
+test('Recently closed tabs: reopen any, reopen all, remove, clear', () => {
+  const s = fresh();
+  const a = TabManager.getActiveTab(s); visit(s, 'Google'); visit(s, 'YouTube'); BrowserEngine.goBack(s);
+  const b = TabManager.createTab(s); visit(s, 'GitHub');
+  const c = TabManager.createTab(s); visit(s, 'Amazon'); visit(s, 'Flipkart');
+  const keep = TabManager.createTab(s); visit(s, 'Reddit');
+  [a, b, c].forEach((t) => TabManager.closeTab(s, t.id)); healthy(s);
+  eq(s.closedTabs.map((x) => x.tab.id), [c.id, b.id, a.id], 'newest first');
+  const all = TabManager.reopenAllClosedTabs(s); healthy(s);
+  assert(all.ok && all.tabs.length === 3, 'reopened all three');
+  eq(s.closedTabs.length, 0); eq(s.activeTabId, c.id, 'most recently closed ends up active');
+  eq(s.tabs.map((t) => t.id), [a.id, b.id, c.id, keep.id], 'restored to original positions');
+  eq(urls(a), [G, Y]); eq(a.currentIndex, 0, 'a kept its back position');
+  eq(urls(c), ['https://amazon.com', 'https://flipkart.com']);
+  [a, b, c].forEach((t) => TabManager.closeTab(s, t.id));
+  const mid = s.closedTabs[1].closedId;
+  const r1 = TabManager.reopenClosedTab(s, mid); healthy(s);
+  eq(r1.tab.id, b.id, 'reopened the chosen (middle) one, not the latest');
+  eq(s.closedTabs.map((x) => x.tab.id), [c.id, a.id]);
+  TabManager.closeTab(s, b.id);
+  const forget = TabManager.removeClosedTab(s, s.closedTabs[0].closedId); healthy(s);
+  assert(forget.ok && s.closedTabs.length === 2 && !TabManager.getTab(s, b.id), 'removed without reopening');
+  eq(TabManager.clearClosedTabs(s), 2); eq(s.closedTabs.length, 0); healthy(s);
+  assert(!TabManager.reopenAllClosedTabs(s).ok && !TabManager.removeClosedTab(s, 'c999').ok, 'nothing left');
+});
+
 test('Clearing browsing history keeps tabs navigable', () => {
   const s = fresh(); visit(s, 'Google'); visit(s, 'YouTube');
   HistoryManager.clearHistory(s); healthy(s);

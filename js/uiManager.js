@@ -81,7 +81,7 @@
       'history-btn', 'sidebar-toggle', 'sidebar-close', 'new-tab-btn', 'tab-search-btn', 'theme-toggle', 'settings-btn', 'page', 'page-info',
       'stack-strip', 'bookmarks-bar', 'sidebar', 'history-list', 'log-list', 'stats-grid', 'tab-overview', 'health-summary', 'health-list',
       'repair-btn', 'system-status', 'system-status-text', 'system-status-count', 'sb-tab', 'sb-url', 'sb-health', 'sb-validation', 'sb-saved',
-      'tab-search-results', 'tab-search-closed', 'tabs-panel-open', 'tabs-panel-closed', 'tabs-panel-bookmarks', 'address-suggestions',
+      'tab-search-results', 'tab-search-closed', 'tabs-panel-open', 'closed-tabs-list', 'closed-panel-list', 'closed-tabs-count', 'closed-tabs-btn', 'closed-tabs-sub', 'closed-panel-badge', 'closed-tabs-icon', 'tabs-panel-bookmarks', 'address-suggestions',
       'toast-host', 'context-menu', 'history-date'].forEach((id) => { els[id] = $(id); });
 
     els['back-btn'].innerHTML = icon('back');
@@ -94,6 +94,7 @@
     els['tab-search-btn'].innerHTML = icon('chevron');
     els['settings-btn'].innerHTML = icon('gear');
     els['bookmark-btn'].innerHTML = icon('star');
+    els['closed-tabs-icon'].innerHTML = icon('reopen');
   }
 
   // ---------- tabs ----------
@@ -230,6 +231,48 @@
     return '<div class="row clickable" data-reopen="' + esc(c.closedId) + '" title="Reopen with its ' + c.tab.history.length + '-page history">' + favicon(e && e.url) +
       '<div class="row-main"><div class="row-title">' + esc(c.tab.title) + '</div><div class="row-sub">' + c.tab.history.length + ' page' + (c.tab.history.length === 1 ? '' : 's') + ' · closed ' + esc(fmtTime(c.closedAt)) + '</div></div>' +
       '<span class="row-meta">' + icon('reopen') + '</span></div>';
+  }
+
+  function relTime(ts) {
+    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 45) return 'just now';
+    if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago';
+    return fmtDateTime(ts);
+  }
+
+  /** A closed tab as a card: title, when it was closed, and its whole history trail. */
+  function closedCard(c, n) {
+    const t = c.tab;
+    const e = BrowserEngine.getCurrentEntry(t);
+    const trail = t.history.map((h, i) => {
+      const cls = i === t.currentIndex ? 'cur' : i > t.currentIndex ? 'fwd' : '';
+      return '<span class="trail-node ' + cls + '" title="' + esc(h.title + '\n' + h.url) + '">' + esc(SiteRegistry.getProfile(h.url).name) + '</span>';
+    }).join('<span class="trail-arrow">→</span>');
+    return '<div class="closed-card" data-reopen="' + esc(c.closedId) + '" title="Click to reopen ' + esc(t.title) + '">' +
+      '<div class="closed-card-top">' + favicon(e && e.url) +
+      '<div class="row-main"><div class="row-title">' + (n === 0 ? '<span class="badge current">Latest</span> ' : '') + esc(t.title) + '</div>' +
+      '<div class="row-sub">' + esc(TabManager.tabLabel(t)) + ' · ' + t.history.length + ' page' + (t.history.length === 1 ? '' : 's') + ' · was on page ' + (t.currentIndex + 1) + ' · closed ' + esc(relTime(c.closedAt)) + '</div></div>' +
+      '<button type="button" class="btn small primary" data-reopen="' + esc(c.closedId) + '">Reopen</button>' +
+      '<button type="button" class="icon-btn small" data-forget-closed="' + esc(c.closedId) + '" aria-label="Remove from list" title="Remove from list without reopening">' + icon('close') + '</button>' +
+      '</div><div class="closed-trail">' + trail + '</div></div>';
+  }
+
+  function renderClosedTabs(state, query) {
+    const q = String(query || '').trim().toLowerCase();
+    const all = state.closedTabs;
+    const list = all.filter((c) => !q || c.tab.title.toLowerCase().includes(q) || c.tab.history.some((h) => (h.url + ' ' + h.title).toLowerCase().includes(q)));
+    const empty = all.length
+      ? '<p class="muted">No closed tab matches “' + esc(query) + '”.</p>'
+      : '<div class="closed-empty">' + icon('reopen') + '<p>No recently closed tabs.</p><p class="hint">Close a tab that has pages in it and it will appear here, ready to reopen with its full history.</p></div>';
+    const html = list.length ? list.map((c) => closedCard(c, all.indexOf(c))).join('') : empty;
+    els['closed-tabs-list'].innerHTML = html;
+    els['closed-panel-list'].innerHTML = html;
+    els['closed-tabs-count'].textContent = all.length;
+    els['closed-tabs-btn'].classList.toggle('has-closed', all.length > 0);
+    els['closed-panel-badge'].textContent = all.length || '';
+    els['closed-tabs-sub'].textContent = all.length ? all.length + ' of ' + TabManager.CLOSED_LIMIT + ' slots used · each comes back with its full history' : 'Each tab comes back with its full history';
+    document.querySelectorAll('[data-closed-cmd]').forEach((b) => { b.disabled = all.length === 0; });
   }
 
   // ---------- simulated websites ----------
@@ -383,7 +426,6 @@
     };
     const open = state.tabs.filter(match);
     els['tabs-panel-open'].innerHTML = open.length ? open.map(tabRow).join('') : '<p class="muted">No open tab matches “' + esc(query) + '”.</p>';
-    els['tabs-panel-closed'].innerHTML = state.closedTabs.length ? state.closedTabs.map(closedRow).join('') : '<p class="muted">No recently closed tabs.</p>';
     els['tabs-panel-bookmarks'].innerHTML = state.bookmarks.length ? state.bookmarks.map((b) =>
       '<div class="row clickable"' + visitAttr(b.url) + '>' + favicon(b.url) + '<div class="row-main"><div class="row-title">' + esc(b.title) + '</div><div class="row-sub">' + esc(b.url) + '</div></div>' +
       '<button type="button" class="icon-btn small" data-remove-bookmark="' + esc(b.url) + '" aria-label="Remove bookmark" title="Remove bookmark">' + icon('close') + '</button></div>').join('') :
@@ -473,6 +515,7 @@
     renderActivityLogs(state, v.logFilter);
     renderStats(state);
     renderTabsPanel(state, v.tabsQuery);
+    renderClosedTabs(state, v.closedQuery);
     renderSuggestions(state);
   }
 
@@ -554,7 +597,7 @@
   }
 
   const UIManager = {
-    icon, esc, init, renderAll, renderTabs, renderHistory, renderActivityLogs, renderStats, renderStack, renderTabsPanel, renderTabSearch,
+    icon, esc, init, renderAll, renderTabs, renderHistory, renderActivityLogs, renderStats, renderStack, renderTabsPanel, renderTabSearch, renderClosedTabs,
     updateNavigationButtons, updateCurrentPage, renderChecker, updateSystemStatus: renderChecker, renderStatusBar, renderSidebar, renderTheme,
     snapshot, toast, showContextMenu, hideContextMenu, confirmDialog, flashAddressError
   };

@@ -130,6 +130,32 @@
     return { ok: true, tab };
   }
 
+  /**
+   * Reopen every recently closed tab. Undoing the closes in reverse order (newest first)
+   * puts each tab back at the position it was closed from; the most recently closed one ends up active.
+   */
+  function reopenAllClosedTabs(state) {
+    const ids = state.closedTabs.map((c) => c.closedId); // newest first
+    const reopened = [];
+    ids.forEach((id) => { const r = reopenClosedTab(state, id); if (r.ok) reopened.push(r.tab); });
+    if (!reopened.length) return { ok: false, error: 'There are no recently closed tabs.' };
+    state.activeTabId = reopened[0].id;
+    return { ok: true, tabs: reopened };
+  }
+
+  /** Forget one closed tab without reopening it. */
+  function removeClosedTab(state, closedId) {
+    const i = state.closedTabs.findIndex((c) => c.closedId === closedId);
+    if (i === -1) return { ok: false, error: 'That closed tab is no longer available.' };
+    return { ok: true, record: state.closedTabs.splice(i, 1)[0] };
+  }
+
+  function clearClosedTabs(state) {
+    const n = state.closedTabs.length;
+    state.closedTabs = [];
+    return n;
+  }
+
   /** Drag-and-drop reordering. Pinned and unpinned tabs stay in their own groups. */
   function moveTab(state, id, toIndex) {
     const from = getTabIndex(state, id);
@@ -154,7 +180,7 @@
 
   const TabManager = {
     CLOSED_LIMIT, makeTab, tabLabel, tabNumber, getTab, getTabIndex, getActiveTab, pinnedCount, normalizeOrder,
-    createTab, switchTab, cycleTab, closeTab, closeOtherTabs, duplicateTab, reopenClosedTab, moveTab, togglePin
+    createTab, switchTab, cycleTab, closeTab, closeOtherTabs, duplicateTab, reopenClosedTab, reopenAllClosedTabs, removeClosedTab, clearClosedTabs, moveTab, togglePin
   };
 
   root.TabManager = TabManager;

@@ -24,6 +24,7 @@
     historyFilter: { query: '', range: 'all', date: '' },
     logFilter: { query: '', result: 'all' },
     tabsQuery: '',
+    closedQuery: '',
     addressDirty: false,
     removed: null,
     reloadToken: 0
@@ -218,6 +219,34 @@
       if (!r.ok) { log(A.REOPEN_TAB, '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
       view.addressDirty = false;
       log(A.REOPEN_TAB, label(r.tab) + ' — ' + r.tab.title, 'Success', 'Restored ' + r.tab.history.length + ' entries at ' + position(r.tab));
+    });
+  }
+
+  function reopenAll() {
+    act(() => {
+      const r = TabManager.reopenAllClosedTabs(state);
+      if (!r.ok) { log(A.REOPEN_ALL, '-', 'Failed', r.error); UI.toast(r.error, 'warn'); return; }
+      view.addressDirty = false;
+      log(A.REOPEN_ALL, r.tabs.length + ' tab(s)', 'Success', r.tabs.map((t) => label(t) + ' (' + t.title + ', ' + t.history.length + ' pages)').join(', '));
+      UI.toast('Reopened ' + r.tabs.length + ' tab' + (r.tabs.length === 1 ? '' : 's') + ' with their history', 'ok');
+    });
+  }
+
+  function forgetClosed(closedId) {
+    act(() => {
+      const r = TabManager.removeClosedTab(state, closedId);
+      if (!r.ok) { log(A.CLOSED_REMOVED, closedId, 'Failed', r.error); return; }
+      log(A.CLOSED_REMOVED, label(r.record.tab) + ' — ' + r.record.tab.title, 'Success', 'Removed from the recently closed list without reopening.');
+    });
+  }
+
+  async function clearClosed() {
+    if (!state.closedTabs.length) return;
+    const ok = await UI.confirmDialog('Clear recently closed tabs?', 'The ' + state.closedTabs.length + ' closed tab(s) and their histories will be forgotten and can no longer be reopened.', 'Clear list');
+    if (!ok) return;
+    act(() => {
+      const n = TabManager.clearClosedTabs(state);
+      log(A.CLOSED_CLEARED, n + ' tab(s)', 'Success', '');
     });
   }
 
@@ -424,7 +453,7 @@
     input.select();
   }
 
-  const menus = [['settings-btn', 'settings-menu'], ['tab-search-btn', 'tab-search-menu']];
+  const menus = [['settings-btn', 'settings-menu'], ['tab-search-btn', 'tab-search-menu'], ['closed-tabs-btn', 'closed-tabs-menu']];
   function closeMenus(except) {
     menus.forEach(([b, m]) => { if (m !== except) { $(m).hidden = true; $(b).setAttribute('aria-expanded', 'false'); } });
     UI.hideContextMenu();
@@ -440,6 +469,10 @@
       UI.renderTabSearch(state, '');
       $('tab-search-input').focus();
     }
+    if (opening && menuId === 'closed-tabs-menu') {
+      UI.renderClosedTabs(state, view.closedQuery);
+      $('closed-tabs-search').focus();
+    }
   }
 
   function tabContextMenu(id, x, y) {
@@ -453,7 +486,8 @@
       'sep',
       { label: 'Close tab', icon: 'close', onClick: () => closeTab(id) },
       { label: 'Close other tabs', icon: 'trash', disabled: state.tabs.length < 2, onClick: () => closeOthers(id) },
-      { label: 'Reopen closed tab', icon: 'reopen', disabled: !state.closedTabs.length, onClick: () => reopen() }
+      { label: 'Reopen closed tab', icon: 'reopen', disabled: !state.closedTabs.length, onClick: () => reopen() },
+      { label: 'Show recently closed tabs…', icon: 'history', onClick: () => openPanel('closed') }
     ]);
   }
 
@@ -567,6 +601,14 @@
       if (rmHist) { e.stopPropagation(); removeHistory(rmHist.dataset.removeHistory); return; }
       const rmBm = t.closest('[data-remove-bookmark]');
       if (rmBm) { e.stopPropagation(); removeBookmark(rmBm.dataset.removeBookmark); return; }
+      const forget = t.closest('[data-forget-closed]');
+      if (forget) { e.stopPropagation(); forgetClosed(forget.dataset.forgetClosed); return; }
+      const closedCmd = t.closest('[data-closed-cmd]');
+      if (closedCmd) {
+        closeMenus();
+        if (closedCmd.dataset.closedCmd === 'reopen-all') reopenAll(); else clearClosed();
+        return;
+      }
       const reopenEl = t.closest('[data-reopen]');
       if (reopenEl) { closeMenus(); reopen(reopenEl.dataset.reopen); return; }
       const sw = t.closest('[data-switch-tab]');
@@ -599,6 +641,15 @@
 
     $('settings-btn').addEventListener('click', () => toggleMenu('settings-btn', 'settings-menu'));
     $('tab-search-btn').addEventListener('click', () => toggleMenu('tab-search-btn', 'tab-search-menu'));
+    $('closed-tabs-btn').addEventListener('click', () => toggleMenu('closed-tabs-btn', 'closed-tabs-menu'));
+    ['closed-tabs-search', 'closed-panel-search'].forEach((id) => $(id).addEventListener('input', (e) => {
+      view.closedQuery = e.target.value;
+      $('closed-tabs-search').value = $('closed-panel-search').value = e.target.value;
+      UI.renderClosedTabs(state, view.closedQuery);
+    }));
+    $('closed-tabs-search').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { const first = $('closed-tabs-list').querySelector('[data-reopen]'); if (first) { closeMenus(); reopen(first.dataset.reopen); } }
+    });
     $('tab-search-input').addEventListener('input', (e) => UI.renderTabSearch(state, e.target.value));
     $('tab-search-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { const first = $('tab-search-results').querySelector('[data-switch-tab]'); if (first) { closeMenus(); switchTab(first.dataset.switchTab); } }
@@ -690,6 +741,7 @@
       if (typing) return;
       if (e.shiftKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) return run(() => cycle(e.key === 'ArrowRight' ? 1 : -1));
       if (e.shiftKey && code === 'KeyT') return run(() => reopen());
+      if (e.shiftKey && code === 'KeyC') { e.preventDefault(); toggleMenu('closed-tabs-btn', 'closed-tabs-menu'); return; }
       if (e.shiftKey) return;
       if (e.key === 'ArrowLeft') return run(back);
       if (e.key === 'ArrowRight') return run(forward);

@@ -212,6 +212,45 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .favicon.blank { background: var(--surface-3); color: var(--text-3); }
 .favicon.lg { width: 44px; height: 44px; border-radius: 12px; font-size: 20px; }
 
+/* ---------- recently closed tabs ---------- */
+.closed-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-bottom: 4px; padding: 0 10px 0 8px;
+  border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--text-3); font-size: 12.5px; font-weight: 500;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.closed-btn svg { width: 16px; height: 16px; }
+.closed-btn:hover, .closed-btn[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
+.closed-count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; display: inline-grid; place-items: center; background: var(--surface-3); font-size: 11px; font-weight: 600; }
+.closed-btn.has-closed { color: var(--text-2); border-color: var(--border); background: var(--surface); }
+.closed-btn.has-closed .closed-count { background: var(--accent); color: var(--accent-text); }
+.menu-closed { width: 420px; max-width: calc(100vw - 20px); padding: 12px; }
+.closed-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.closed-title { font-weight: 650; font-size: 14px; }
+.closed-sub { font-size: 12px; color: var(--text-3); }
+.closed-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.closed-actions .btn:disabled { opacity: .4; cursor: default; }
+.menu-closed .input { margin-bottom: 10px; }
+.closed-list { display: flex; flex-direction: column; gap: 8px; }
+.menu-closed .closed-list { max-height: 420px; overflow: auto; }
+.panel .closed-list { margin-top: 10px; }
+.panel[data-panel="closed"] .input { margin-bottom: 4px; }
+.closed-card {
+  padding: 10px 10px 10px 12px; border-radius: var(--radius); border: 1px solid var(--border-soft); background: var(--surface-2);
+  cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.closed-card:hover { border-color: var(--accent); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.closed-card-top { display: flex; align-items: center; gap: 10px; }
+.closed-card-top .btn { height: 28px; padding: 0 12px; }
+.closed-card .row-sub { white-space: normal; }
+.closed-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 8px; padding-left: 28px; font-size: 11.5px; }
+.trail-node { padding: 1px 8px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border-soft); color: var(--text-2); }
+.trail-node.cur { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.trail-node.fwd { border-style: dashed; opacity: .7; }
+.trail-arrow { color: var(--text-3); }
+.closed-empty { text-align: center; padding: 24px 12px; color: var(--text-3); }
+.closed-empty svg { width: 28px; height: 28px; }
+.closed-empty p { margin: 6px 0 0; }
+
 /* ---------- toolbar ---------- */
 .toolbar {
   display: flex; align-items: center; gap: 4px; padding: 6px 10px; background: var(--surface);
@@ -365,7 +404,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .app.sidebar-collapsed .sidebar { display: none; }
 .sidebar-tabs { display: flex; align-items: center; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--border-soft); }
 .sidebar-tabs [role="tab"] {
-  flex: 1; padding: 8px 4px 10px; border: none; background: none; font-size: 12.5px; font-weight: 500; color: var(--text-2);
+  flex: 1 1 auto; padding: 8px 2px 10px; border: none; background: none; font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap;
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .sidebar-tabs [role="tab"][aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
@@ -500,6 +539,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   #visit-btn { margin-left: auto; }
   .tab { min-width: 72px; width: 120px; padding-left: 8px; }
   .tab .tab-dup { display: none !important; }
+  .closed-btn-text { display: none; }
   .tab:not(.active) .tab-actions { display: none; }
   .site-body, .ntp { padding: 20px 14px; }
   .site-nav { padding: 10px 14px; gap: 12px; overflow-x: auto; }

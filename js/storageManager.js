@@ -177,7 +177,7 @@
 
     if (isObj(raw.settings)) {
       state.settings.sidebarOpen = raw.settings.sidebarOpen !== false;
-      if (['history', 'activity', 'stats', 'health', 'tabs'].includes(raw.settings.sidebarPanel)) state.settings.sidebarPanel = raw.settings.sidebarPanel;
+      if (['history', 'activity', 'stats', 'health', 'tabs', 'closed'].includes(raw.settings.sidebarPanel)) state.settings.sidebarPanel = raw.settings.sidebarPanel;
     }
 
     if (isObj(raw.lastNavigation) && isStr(raw.lastNavigation.tabId)) state.lastNavigation = JSON.parse(JSON.stringify(raw.lastNavigation));
